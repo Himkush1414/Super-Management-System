@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FileUp, FileText, CheckCircle2, TriangleAlert, ArrowLeft, RotateCcw, ChevronDown, Info, Archive, X } from "lucide-react";
@@ -153,6 +153,10 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
     clear();
     setStage("pick");
   }
+
+  // a file chosen while the page was still starting (slow phone) sends no change event React can hear
+  const pickEarly = useEffectEvent(() => void pick(input.current?.files?.[0]));
+  useEffect(() => pickEarly(), []);
 
   // how much Apply would send (the rows themselves are put together when it is confirmed)
   const restoring = useMemo(() => (plan ? plan.archived.filter((m) => toRestore.has(m.product.id)) : []), [plan, toRestore]);

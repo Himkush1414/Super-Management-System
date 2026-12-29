@@ -1,8 +1,8 @@
 /**
- * The import page's worker: the file is read and compared here, off the
- * screen's thread, so the page never freezes. Ending the worker (Cancel, a
- * timeout, leaving the page) stops everything at once and frees its memory,
- * including pdf.js's own worker, which is started from this one.
+ * The import page's workers (import-job.ts: one opens the file, one
+ * compares): off the screen's thread, so the page never freezes. Ending a
+ * worker stops it at once and frees all its memory, including pdf.js's own
+ * worker, which is started from here.
  */
 import { SheetError, pdfTextItems, type PdfJs } from "@/lib/inventory/sheet-read";
 import { importJob, type JobIn, type JobOut } from "@/lib/inventory/import-job";

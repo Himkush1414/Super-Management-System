@@ -1,22 +1,29 @@
 /**
- * lib/inventory/import-job.ts — what the import page's worker does: read the
- * picked file into rows, find the columns, compare with the Inventory.
+ * lib/inventory/import-job.ts — what the import page's two workers do.
  *
- * The file never leaves this device: it is opened here, in memory, and
- * nothing in this file stores, logs or sends it or its name. The bytes, the
- * unpacked XML and the PDF's text pieces are only local variables of one
- * read; once the rows exist nothing refers to them any more. The rows (plain
- * text) stay in the worker so another column can be chosen without the file;
- * the screen gets the comparison only.
+ *   the opener    reads the picked file into rows, hands the rows to the
+ *                 other worker and is then ended by the page: the file's
+ *                 bytes, its unpacked XML and pdf.js go with it, for certain,
+ *                 not whenever memory happens to be cleaned up;
+ *   the comparer  gets the rows (plain text), finds the columns, compares
+ *                 with the Inventory, and does it again when the person
+ *                 chooses another column. The screen gets the result only.
+ *
+ * The file never leaves this device: nothing in this file stores, logs or
+ * sends it or its name.
  *
  * No browser APIs here (they are passed in), so node --test runs it.
  */
-import { LIMITS, SheetError, deadline, readSheet, type Check, type FileKind, type Inflate, type PdfItem, type ReadStep } from "@/lib/inventory/sheet-read";
+import { LIMITS, SheetError, deadline, readSheet, type Check, type FileKind, type Inflate, type PdfItem, type ReadResult, type ReadStep } from "@/lib/inventory/sheet-read";
 import { detectColumns, planImport, toRecords, type Detected, type KnownProduct, type Mapping, type Plan } from "@/lib/inventory/sheet-map";
 
 export type JobIn =
-  | { type: "read"; file: { size: number; arrayBuffer(): Promise<ArrayBuffer> }; products: KnownProduct[] }
+  | { type: "open"; file: { size: number; arrayBuffer(): Promise<ArrayBuffer> }; to: { postMessage(m: Opened): void } }
+  | { type: "compare"; products: KnownProduct[]; from: { onmessage: ((e: MessageEvent<Opened>) => unknown) | null } }
   | { type: "map"; id: number; mapping: Mapping };
+
+/** What the opener hands over: the rows, nothing else of the file. */
+export type Opened = Pick<ReadResult, "kind" | "rows" | "notes">;
 
 export interface Compared {
   /** null: more rows than the limit under this mapping */
@@ -47,7 +54,7 @@ export interface JobIo {
 export const UNREADABLE =
   "The file couldn't be read. Use PDF (with text), Word (.docx), Excel (.xlsx) or CSV, or enter the balances by hand.";
 
-/** One worker's job. `post` sends an answer to the page. */
+/** One worker's job (either of the two). `post` sends an answer to the page. */
 export function importJob(io: JobIo, post: (m: JobOut) => void) {
   let rows: string[][] | null = null;
   let products: KnownProduct[] = [];
@@ -63,10 +70,9 @@ export function importJob(io: JobIo, post: (m: JobOut) => void) {
     }
   }
 
-  async function read(m: Extract<JobIn, { type: "read" }>) {
+  async function open(m: Extract<JobIn, { type: "open" }>) {
     if (m.file.size > LIMITS.maxBytes) throw new SheetError("too_big", `The file is larger than ${LIMITS.maxBytes / 1024 / 1024} MB.`);
     if (m.file.size === 0) throw new SheetError("empty", "The file is empty.");
-    products = m.products;
     let step: JobStep = "open";
     let last = 0;
     const tell = (part: number, always = false) => {
@@ -81,10 +87,12 @@ export function importJob(io: JobIo, post: (m: JobOut) => void) {
       tell(0, true);
     });
     if (!r.rows.length) throw new SheetError("no_table", "No rows were found.");
-    step = "compare";
-    tell(0, true);
-    // a cell cut out of the file's text can keep that whole text in memory: copied, it doesn't
-    rows = structuredClone(r.rows);
+    m.to.postMessage({ kind: r.kind, rows: r.rows, notes: r.notes });
+  }
+
+  function receive(r: Opened) {
+    post({ type: "progress", step: "compare", part: 0 });
+    rows = r.rows;
     const detected = detectColumns(rows);
     header = detected.header;
     const result = compare(detected.mapping);
@@ -95,13 +103,26 @@ export function importJob(io: JobIo, post: (m: JobOut) => void) {
     });
   }
 
+  // our own reasons only: never the file's name or content
+  const failed = (e: unknown) =>
+    post({ type: "error", code: e instanceof SheetError ? e.code : "corrupt", message: e instanceof SheetError ? e.message : UNREADABLE });
+
   return async (m: JobIn) => {
     try {
-      if (m.type === "read") await read(m);
-      else post({ type: "mapped", id: m.id, result: compare(m.mapping) });
+      if (m.type === "open") await open(m);
+      else if (m.type === "map") post({ type: "mapped", id: m.id, result: compare(m.mapping) });
+      else {
+        products = m.products;
+        m.from.onmessage = (e) => {
+          try {
+            receive(e.data);
+          } catch (x) {
+            failed(x);
+          }
+        };
+      }
     } catch (e) {
-      // our own reasons only: never the file's name or content
-      post({ type: "error", code: e instanceof SheetError ? e.code : "corrupt", message: e instanceof SheetError ? e.message : UNREADABLE });
+      failed(e);
     }
   };
 }

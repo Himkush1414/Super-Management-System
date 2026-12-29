@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 const { importJob } = await import("../lib/inventory/import-job.ts");
 const { LIMITS, SheetError, pdfTextItems } = await import("../lib/inventory/sheet-read.ts");
 const { DocumentReader, isCancelled, packRows, progressView } = await import("../components/inventory/import/browser-io.ts");
-const { cleanImport, importParts, isLongImport, IMPORT_PART } = await import("../lib/inventory/import-rows.ts");
+const { cleanImport, fitsInParts, importParts, isLongImport, IMPORT_PART } = await import("../lib/inventory/import-rows.ts");
 const { unpackRows } = await import("../lib/inventory/unpack.ts");
 const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 
@@ -26,8 +26,11 @@ const csv = (n, balance = (i) => i % 50) => new TextEncoder().encode(["Serial No
 const P = (id, serial, over = {}) => ({ id, serial_no: serial, description: `Dummy ${serial}`, specification: "", ratePaise: null, balance: BigInt(4000), pending: false, is_active: true, ...over });
 const run = async (file, products = []) => {
   const out = [];
+  // both workers' jobs, joined the way the page joins them (a copy crosses, like postMessage)
+  const from = { onmessage: null };
   const job = importJob(io, (m) => out.push(m));
-  await job({ type: "read", file, products });
+  await job({ type: "compare", products, from });
+  await importJob(io, (m) => out.push(m))({ type: "open", file, to: { postMessage: (m) => from.onmessage({ data: structuredClone(m) }) } });
   return { out, job, last: out.at(-1), steps: [...new Set(out.filter((m) => m.type === "progress").map((m) => m.step))] };
 };
 
@@ -83,7 +86,7 @@ function fakeWorkers(answer) {
   return {
     made,
     make: () => {
-      const w = { terminated: false, onmessage: null, onerror: null, terminate: () => (w.terminated = true), postMessage: (m) => answer?.(m, (d) => w.onmessage?.({ data: d }), w) };
+      const w = { terminated: false, onmessage: null, onerror: null, terminate: () => (w.terminated = true), postMessage: (m) => (w.asked ??= m.type) && answer?.(m, (d) => w.onmessage?.({ data: d }), w) };
       made.push(w);
       return w;
     },
@@ -101,7 +104,7 @@ test("cancel: the worker is ended at once, the read stops as cancelled, late ans
   late({ type: "progress", step: "rows", part: 0.5 });
   reader.close();
   await cancelled(p);
-  assert.equal(f.made[0].terminated, true);
+  assert.ok(f.made.length === 2 && f.made.every((w) => w.terminated), "both workers ended");
   late({ type: "progress", step: "rows", part: 0.9 });
   late({ type: "read", info: {}, result: {} });
   assert.equal(seen.length, 1, "nothing after Cancel");
@@ -109,7 +112,8 @@ test("cancel: the worker is ended at once, the read stops as cancelled, late ans
   const q = reader.read(file(), [], () => {});
   late({ type: "read", info: { kind: "csv" }, result: { plan: null } });
   assert.equal((await q).info.kind, "csv");
-  assert.equal(f.made.length, 2);
+  // the opener (it held the file) is ended the moment the preview exists; the comparer stays for other columns
+  assert.deepEqual(f.made.slice(2).map((w) => [w.asked, w.terminated]), [["compare", false], ["open", true]]);
   reader.close();
   reader.close(); // twice is fine
 });
@@ -131,8 +135,9 @@ test("choosing columns twice quickly: only the last choice's answer is used", as
   const f = fakeWorkers((m, reply) => asked.push([m, reply]));
   const reader = new DocumentReader(f.make);
   const read = reader.read(file(), [], () => {});
-  asked[0][1]({ type: "read", info: {}, result: {} });
+  asked.find(([m]) => m.type === "compare")[1]({ type: "read", info: {}, result: {} });
   await read;
+  asked.length = 1;
   const first = reader.map({ serial: 0 });
   const second = reader.map({ serial: 1 });
   await cancelled(first);
@@ -192,14 +197,16 @@ test("rows are checked: shapes, numbers, ids, sizes", () => {
 test("cut into parts: each row once, own key each, the same keys every time", () => {
   const x = rows({ counts: Array.from({ length: 6000 }, (_, i) => ({ id: id(i) })), added: Array.from({ length: 5500 }, (_, i) => ({ serial: `ZZ-${i}` })), fills: Array.from({ length: 20 }, (_, i) => ({ id: id(i) })), restore: [id(1)] });
   assert.equal(isLongImport(x), true);
-  assert.equal(isLongImport(rows({ counts: x.counts.slice(0, 5000) })), false);
+  assert.equal(isLongImport(rows({ counts: x.counts.slice(0, IMPORT_PART) })), false);
   const parts = importParts(x);
-  assert.equal(parts.length, 3);
+  assert.equal(parts.length, 12);
+  assert.equal(fitsInParts(x), false, "too long without 0034: refused, not cut off half way");
+  assert.equal(fitsInParts(rows({ added: x.added.slice(0, 3000), counts: x.counts.slice(0, 5000) })), true);
   assert.ok(parts.every((p) => p.counts.length + p.added.length <= IMPORT_PART && p.restore.length === 0));
   assert.deepEqual(parts.flatMap((p) => p.counts), x.counts);
   assert.deepEqual(parts.flatMap((p) => p.added), x.added);
   assert.deepEqual(parts.flatMap((p) => p.fills), x.fills);
-  assert.deepEqual(parts.map((p) => p.batchKey), ["batch-key-1:p1", "batch-key-1:p2", "batch-key-1:p3"]);
+  assert.deepEqual(parts.map((p) => p.batchKey), Array.from({ length: 12 }, (_, i) => `batch-key-1:p${i + 1}`));
   assert.deepEqual(importParts(x), parts);
   assert.equal(importParts(rows({ restore: [id(1)] })).length, 1);
 });

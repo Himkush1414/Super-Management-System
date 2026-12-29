@@ -13,8 +13,17 @@ export interface ImportRows {
 }
 
 export const MAX_IMPORT_ROWS = 20_000;
-/** inv_import_apply's own limit (0033) */
-export const IMPORT_PART = 5000;
+/**
+ * Lines sent to inv_import_apply (0033) in one go. It takes up to 5,000, but
+ * looks through every product for each NEW one: 1,000 stay well inside the
+ * database's 8 seconds, 5,000 new ones don't.
+ */
+export const IMPORT_PART = 1000;
+/** Without 0034: this much is safe in parts (time, and 10 imports in 10 minutes). */
+const PARTS_NEW = 3000;
+const PARTS_LINES = 8000;
+export const fitsInParts = (x: ImportRows) =>
+  x.added.length <= PARTS_NEW && Math.max(x.counts.length + x.added.length, x.fills.length, x.archive.length) <= PARTS_LINES;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY = /^[A-Za-z0-9:_-]{8,100}$/;
@@ -59,12 +68,12 @@ export function cleanImport(raw: unknown): { ok: true; rows: ImportRows } | { ok
   };
 }
 
-/** More than inv_import_apply (0033) takes in one go, or something to restore. */
+/** More than one part, or something to restore: for inv_import_apply2 (0034). */
 export const isLongImport = (x: ImportRows) =>
   x.restore.length > 0 || x.counts.length + x.added.length > IMPORT_PART || x.fills.length > IMPORT_PART || x.archive.length > IMPORT_PART;
 
 /**
- * The import cut into parts inv_import_apply (0033) takes. Each part has its
+ * The import cut into parts for inv_import_apply (0033). Each part has its
  * own key made from the import's, so sending the whole import again applies
  * only what is missing.
  */

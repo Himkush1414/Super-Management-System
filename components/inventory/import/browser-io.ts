@@ -1,7 +1,8 @@
 /**
- * The import page's side of its worker (reader.worker.ts). The picked file
- * is handed to the worker as a File handle; its bytes are only ever read
- * there, in memory. Nothing is uploaded, written to disk, kept in the
+ * The import page's side of its two workers (reader.worker.ts). The picked
+ * file is handed to the opener as a File handle; its bytes are only ever
+ * read there, in memory, and the opener is ended as soon as the rows have
+ * been compared. Nothing is uploaded, written to disk, kept in the
  * browser's storage or logged.
  */
 import { LIMITS, SheetError } from "@/lib/inventory/sheet-read";
@@ -14,6 +15,9 @@ const startWorker = () => new Worker(new URL("./reader.worker.ts", import.meta.u
 
 /** One file's reader: read it, compare it again with other columns, or stop at any moment. */
 export class DocumentReader {
+  /** holds the file while it is read; ended as soon as the rows are out */
+  private opener: Worker | null = null;
+  /** holds the rows, for choosing other columns */
   private worker: Worker | null = null;
   private fail: ((e: SheetError) => void) | null = null;
   private make: () => Worker;
@@ -30,26 +34,35 @@ export class DocumentReader {
     if (file.size > LIMITS.maxBytes) return Promise.reject(new SheetError("too_big", `The file is larger than ${LIMITS.maxBytes / 1024 / 1024} MB.`));
     if (file.size === 0) return Promise.reject(new SheetError("empty", "The file is empty."));
     const t0 = performance.now();
-    return this.ask({ type: "read", file, products }, (m) => (m.type === "read" ? { info: m.info, result: m.result, ms: Math.round(performance.now() - t0) } : null), onProgress);
+    const { port1, port2 } = new MessageChannel();
+    return this.ask({ type: "compare", products, from: port1 }, [port1], { type: "open", file, to: port2 }, [port2], (m) => (m.type === "read" ? { info: m.info, result: m.result, ms: Math.round(performance.now() - t0) } : null), onProgress);
   }
 
   /** The same rows under other columns (the file isn't needed again). */
   map(mapping: Mapping): Promise<Compared> {
     this.fail?.(new SheetError("cancelled", "Replaced by a newer choice."));
     const id = ++this.asked; // an answer to an earlier choice is not this one's
-    return this.ask({ type: "map", id, mapping }, (m) => (m.type === "mapped" && m.id === id ? m.result : null));
+    return this.ask({ type: "map", id, mapping }, [], null, [], (m) => (m.type === "mapped" && m.id === id ? m.result : null));
   }
 
-  /** Stop now: the worker, pdf.js and everything they hold are gone. */
+  private end() {
+    this.opener?.terminate();
+    this.worker?.terminate();
+    this.opener = this.worker = null;
+  }
+
+  /** Stop now: the workers, pdf.js and everything they hold are gone. */
   close() {
     const fail = this.fail;
     this.fail = null;
-    this.worker?.terminate();
-    this.worker = null;
+    this.end();
     fail?.(new SheetError("cancelled", "Stopped."));
   }
 
-  private ask<T>(msg: JobIn, pick: (m: JobOut) => T | null, onProgress?: (p: Progress) => void): Promise<T> {
+  private ask<T>(
+    msg: JobIn, ports: MessagePort[], open: JobIn | null, openPorts: MessagePort[],
+    pick: (m: JobOut) => T | null, onProgress?: (p: Progress) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const over = () => {
         clearTimeout(timer);
@@ -57,8 +70,7 @@ export class DocumentReader {
       };
       const stop = (e: SheetError) => {
         over();
-        this.worker?.terminate();
-        this.worker = null;
+        this.end();
         reject(e);
       };
       this.fail = (e) => {
@@ -67,30 +79,34 @@ export class DocumentReader {
       };
       // a hard limit from outside too: a worker stuck in one step can't check its own clock
       const timer = setTimeout(() => stop(new SheetError("timeout", "The file took too long to read.")), this.timeoutMs);
-      let w: Worker;
+      const listen = (w: Worker) => {
+        w.onmessage = (e: MessageEvent<JobOut>) => {
+          if (this.worker !== w && this.opener !== w) return; // from a reader already stopped
+          const m = e.data;
+          if (m.type === "progress") onProgress?.({ step: m.step, part: m.part });
+          else if (m.type === "error") stop(new SheetError(m.code as SheetError["code"], m.message));
+          else {
+            const v = pick(m);
+            if (v === null) return;
+            over();
+            this.opener?.terminate(); // the document is gone from here on
+            this.opener = null;
+            resolve(v);
+          }
+        };
+        w.onerror = (e) => {
+          e.preventDefault?.();
+          stop(new SheetError("corrupt", "The reader stopped (the file may be too large for this device, or the connection dropped). Try again, or split the file."));
+        };
+        return w;
+      };
       try {
-        w = this.worker ??= this.make();
+        this.worker ??= this.make();
+        if (open) listen((this.opener = this.make())).postMessage(open, openPorts);
+        listen(this.worker).postMessage(msg, ports);
       } catch {
         stop(new SheetError("unsupported", "This browser can't read files here. Update it and try again."));
-        return;
       }
-      w.onmessage = (e: MessageEvent<JobOut>) => {
-        if (this.worker !== w) return; // from a reader already stopped
-        const m = e.data;
-        if (m.type === "progress") onProgress?.({ step: m.step, part: m.part });
-        else if (m.type === "error") stop(new SheetError(m.code as SheetError["code"], m.message));
-        else {
-          const v = pick(m);
-          if (v === null) return;
-          over();
-          resolve(v);
-        }
-      };
-      w.onerror = (e) => {
-        e.preventDefault?.();
-        stop(new SheetError("corrupt", "The reader stopped (the file may be too large for this device, or the connection dropped). Try again, or split the file."));
-      };
-      w.postMessage(msg);
     });
   }
 }

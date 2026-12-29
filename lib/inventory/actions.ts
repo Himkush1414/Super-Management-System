@@ -5,7 +5,7 @@ import { requireSession } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { perf } from "@/lib/perf";
 import { MAX_QTY, checkQty, parsePaise, parseQty, paiseToText, qtyToText } from "@/lib/inventory/numbers";
-import { IMPORT_PART, cleanImport, importParts, isLongImport, type ImportRows } from "@/lib/inventory/import-rows";
+import { cleanImport, fitsInParts, importParts, isLongImport, type ImportRows } from "@/lib/inventory/import-rows";
 import { unpackRows } from "@/lib/inventory/unpack";
 import { getInventoryHistory } from "@/lib/inventory/data";
 import type { InvHistory, InvWriteResult } from "@/lib/inventory/types";
@@ -352,6 +352,8 @@ export type ImportInput = ImportRows;
 export type ImportResult =
   | { ok: true; duplicate: boolean; counted: number; adjusted: number; added: number; filled: number; archived: number; restored: number }
   | { ok: false; error: string; stale?: boolean };
+/** inv_restore_products' own limit (0032) */
+const RESTORE_PART = 5000;
 type ImportAnswer = { status: string; message?: string; counted?: number; adjusted?: number; added?: number; filled?: number; archived?: number; restored?: number };
 
 /**
@@ -360,11 +362,12 @@ type ImportAnswer = { status: string; message?: string; counted?: number; adjust
  * sizes, numbers), then again in the database against the data as it is now;
  * the same batch key twice applies once.
  *
- * Up to 5,000 rows with nothing to restore: inv_import_apply (0033), one
+ * Up to 1,000 rows with nothing to restore: inv_import_apply (0033), one
  * transaction. Longer lists and restores: inv_import_apply2 (0034), one
  * transaction too. Until 0034 is on the database, those go through the
  * existing functions in steps, each saved once whatever happens: after a
- * dropped connection the same request simply finishes the rest.
+ * dropped connection the same request simply finishes the rest. A list too
+ * long for that is refused before anything is saved.
  */
 export async function applyImport(input: ImportInput | { packed: Uint8Array }): Promise<ImportResult> {
   if (!(await manager())) return { ok: false, error: "Not permitted." };
@@ -409,10 +412,13 @@ export async function applyImport(input: ImportInput | { packed: Uint8Array }): 
   }
 
   // 0034 isn't on the database yet: the same work with 0032 / 0033, step by step
+  if (!fitsInParts(x)) {
+    return { ok: false, error: "This file is too long for now: at most 3,000 new products (8,000 rows) in one import until database update 0034 is installed. Nothing was saved." };
+  }
   let saved = false;
   let restored = 0;
-  for (let i = 0; i < x.restore.length; i += IMPORT_PART) {
-    const r = (await run("inv_restore_products", { p_product_ids: x.restore.slice(i, i + IMPORT_PART) })) as ImportAnswer | null;
+  for (let i = 0; i < x.restore.length; i += RESTORE_PART) {
+    const r = (await run("inv_restore_products", { p_product_ids: x.restore.slice(i, i + RESTORE_PART) })) as ImportAnswer | null;
     if (r?.status !== "ok") return finish(r, saved);
     restored += r.restored ?? 0;
     saved = true;

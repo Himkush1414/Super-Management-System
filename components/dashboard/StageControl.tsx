@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { ArrowRight } from "lucide-react";
 import { advanceStage } from "@/lib/actions/orders";
+import { answered } from "@/lib/client-action";
 import { MAX_STAGE, stageName } from "@/lib/orders";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -72,7 +73,7 @@ export function StageControl({
     // re-rendered page. Refreshing on top of it re-rendered the whole route a
     // second time and held this transition open until that finished too.
     start(async () => {
-      setState(await advanceStage(orderId, stage));
+      setState(await answered(() => advanceStage(orderId, stage)));
     });
   }
 

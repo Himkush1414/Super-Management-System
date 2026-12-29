@@ -3,6 +3,7 @@
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { Check, Phone, PhoneOff, Plus, X } from "lucide-react";
 import { punchOrder, type Result } from "@/lib/actions/orders";
+import { answered } from "@/lib/client-action";
 import { FormAlert } from "@/components/shared/FormAlert";
 import { Input, Textarea, Label, FormRow } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
@@ -22,7 +23,7 @@ export function PunchOrderForm({
   today: string;
 }) {
   const [state, action, pending] = useActionState<Result | null, FormData>(
-    punchOrder,
+    (prev, fd) => answered(() => punchOrder(prev, fd)),
     null,
   );
   const [picked, setPicked] = useState<Set<string>>(new Set());

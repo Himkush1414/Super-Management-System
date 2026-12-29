@@ -3,6 +3,7 @@
 import { startTransition, useActionState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { saveSettings, type Result } from "@/lib/actions/settings";
+import { answered } from "@/lib/client-action";
 import { FormAlert } from "@/components/shared/FormAlert";
 import { Input, Label, FormRow } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
@@ -20,7 +21,7 @@ export function SettingsForm({
   phone: string | null;
   phoneConfirmed: boolean;
 }) {
-  const [state, action, pending] = useActionState<Result | null, FormData>(saveSettings, null);
+  const [state, action, pending] = useActionState<Result | null, FormData>((prev, fd) => answered(() => saveSettings(prev, fd)), null);
   const isProduction = role === "production";
   const complete = Boolean(realName) && (!isProduction || phoneConfirmed);
 
@@ -55,7 +56,7 @@ export function SettingsForm({
           required
           minLength={2}
           maxLength={80}
-          placeholder="e.g. Manik Rana"
+          placeholder="First and last name"
         />
         <p className="mt-1.5 text-[12px] text-text-tertiary">
           Shown to others as <span className="text-text-secondary">{realName?.trim() || "Your Name"} ({accountLabel})</span> on

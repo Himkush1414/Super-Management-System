@@ -5,6 +5,8 @@ import { requireSession } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { perf } from "@/lib/perf";
 import { MAX_QTY, checkQty, parsePaise, parseQty, paiseToText, qtyToText } from "@/lib/inventory/numbers";
+import { IMPORT_PART, cleanImport, importParts, isLongImport, type ImportRows } from "@/lib/inventory/import-rows";
+import { unpackRows } from "@/lib/inventory/unpack";
 import { getInventoryHistory } from "@/lib/inventory/data";
 import type { InvHistory, InvWriteResult } from "@/lib/inventory/types";
 
@@ -346,64 +348,88 @@ export async function deleteArchivedProduct(productId: string, confirmSerial: st
 }
 
 /** One import's rows, as the import page sends them (the document itself is never sent). */
-export interface ImportInput {
-  batchKey: string;
-  rows: number;
-  counts: { id: string; key: string; counted: string }[];
-  added: { serial: string; description: string; specification: string; rate: string | null; balance: string }[];
-  fills: { id: string; specification: string | null; rate: string | null }[];
-  archive: string[];
-}
+export type ImportInput = ImportRows;
 export type ImportResult =
-  | { ok: true; duplicate: boolean; counted: number; adjusted: number; added: number; filled: number; archived: number }
+  | { ok: true; duplicate: boolean; counted: number; adjusted: number; added: number; filled: number; archived: number; restored: number }
   | { ok: false; error: string; stale?: boolean };
+type ImportAnswer = { status: string; message?: string; counted?: number; adjusted?: number; added?: number; filled?: number; archived?: number; restored?: number };
 
 /**
- * Apply an import ("Import from document", 0033): the rows the page read
- * from the document in the browser. Checked here (shapes, sizes, numbers),
- * then again in the database against the data as it is now, all in one
- * transaction; the same batch key twice applies once.
+ * Apply an import ("Import from document"): the rows the page read from the
+ * document in the browser (a long list comes gzipped). Checked here (shapes,
+ * sizes, numbers), then again in the database against the data as it is now;
+ * the same batch key twice applies once.
+ *
+ * Up to 5,000 rows with nothing to restore: inv_import_apply (0033), one
+ * transaction. Longer lists and restores: inv_import_apply2 (0034), one
+ * transaction too. Until 0034 is on the database, those go through the
+ * existing functions in steps, each saved once whatever happens: after a
+ * dropped connection the same request simply finishes the rest.
  */
-export async function applyImport(input: ImportInput): Promise<ImportResult> {
+export async function applyImport(input: ImportInput | { packed: Uint8Array }): Promise<ImportResult> {
   if (!(await manager())) return { ok: false, error: "Not permitted." };
-  const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
-  const qty = (v: unknown) => {
-    const q = typeof v === "string" ? parseQty(v) : null;
-    return q !== null && q >= BigInt(0) && q < MAX_QTY ? qtyToText(q) : null;
+  const checked = cleanImport("packed" in input ? unpackRows(input.packed) : input);
+  if (!checked.ok) return checked;
+  const x = checked.rows;
+  const args = (part: ImportRows) => ({
+    p_batch_key: part.batchKey, p_counts: part.counts, p_new: part.added, p_fills: part.fills, p_archive: part.archive, p_rows: part.rows,
+  });
+  const run = async (fn: string, a: Record<string, unknown>): Promise<ImportAnswer | "missing" | null> => {
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc(fn, a);
+    if (error?.code === "PGRST202") return "missing";
+    if (error) console.error(JSON.stringify({ inventoryAction: fn, code: error.code, reason: error.message?.slice(0, 160) }));
+    return error ? null : (data as ImportAnswer);
   };
-  const rate = (v: unknown) => {
-    if (v === null || v === undefined || v === "") return null;
-    const p = typeof v === "string" ? parsePaise(v) : null;
-    return p !== null && p >= BigInt(0) ? paiseToText(p) : undefined;
+  const finish = (r: ImportAnswer | "missing" | null, saved = false): ImportResult => {
+    if (r === "missing" || !r) return { ok: false, error: saved ? "Part of the import was saved, then the connection failed. Confirm again to finish it: nothing is saved twice." : FAILED };
+    if (r.status !== "ok" && r.status !== "duplicate") {
+      return { ok: false, error: `${saved ? "Part of the import was saved. " : ""}${r.message ?? FAILED}`, stale: r.status === "stale" || undefined };
+    }
+    return {
+      ok: true, duplicate: r.status === "duplicate", counted: r.counted ?? 0, adjusted: r.adjusted ?? 0, added: r.added ?? 0,
+      filled: r.filled ?? 0, archived: r.archived ?? 0, restored: r.restored ?? 0,
+    };
   };
-  if (!input || !KEY.test(input.batchKey)) return { ok: false, error: "Please read the file again." };
-  const counts = Array.isArray(input.counts) ? input.counts : [];
-  const added = Array.isArray(input.added) ? input.added : [];
-  const fills = Array.isArray(input.fills) ? input.fills : [];
-  const archive = Array.isArray(input.archive) ? input.archive : [];
-  if (counts.length + added.length > 5000 || fills.length > 5000 || archive.length > 5000) return { ok: false, error: "At most 5,000 rows per import." };
-  const c2 = counts.map((c) => ({ id: c?.id, key: str(c?.key, 80), counted: qty(c?.counted) }));
-  const a2 = added.map((a) => ({ serial: str(a?.serial, 40), description: str(a?.description, 300), specification: str(a?.specification, 300), rate: rate(a?.rate), balance: qty(a?.balance) }));
-  const f2 = fills.map((f) => ({ id: f?.id, specification: str(f?.specification, 300) || null, rate: rate(f?.rate) }));
-  if (c2.some((c) => !UUID.test(String(c.id)) || !c.key || c.counted === null) || f2.some((f) => !UUID.test(String(f.id)) || f.rate === undefined)
-      || a2.some((a) => !a.serial || !a.description || a.balance === null || a.rate === undefined) || !archive.every((id) => UUID.test(String(id)))) {
-    return { ok: false, error: "Some rows in the import are not usable. Please read the file again." };
-  }
-  const r = (await call("inv_import_apply", {
-    p_batch_key: input.batchKey,
-    p_counts: c2,
-    p_new: a2,
-    p_fills: f2,
-    p_archive: archive,
-    p_rows: Math.max(0, Math.min(100000, Math.trunc(Number(input.rows) || 0))),
-  })) as unknown as { status: string; message?: string; counted?: number; adjusted?: number; added?: number; filled?: number; archived?: number } | null;
-  if (!r) return { ok: false, error: FAILED };
-  if (r.status === "ok" || r.status === "duplicate") {
+  const refreshed = () => {
     done();
     revalidatePath("/dashboard/inventory-archive");
-    return { ok: true, duplicate: r.status === "duplicate", counted: r.counted ?? 0, adjusted: r.adjusted ?? 0, added: r.added ?? 0, filled: r.filled ?? 0, archived: r.archived ?? 0 };
+  };
+
+  if (!isLongImport(x)) {
+    const res = finish(await run("inv_import_apply", args(x)));
+    if (res.ok) refreshed();
+    return res;
   }
-  return { ok: false, error: r.message ?? FAILED, stale: r.status === "stale" || undefined };
+  const whole = await run("inv_import_apply2", { ...args(x), p_restore: x.restore });
+  if (whole !== "missing") {
+    const res = finish(whole);
+    if (res.ok) refreshed();
+    return res;
+  }
+
+  // 0034 isn't on the database yet: the same work with 0032 / 0033, step by step
+  let saved = false;
+  let restored = 0;
+  for (let i = 0; i < x.restore.length; i += IMPORT_PART) {
+    const r = (await run("inv_restore_products", { p_product_ids: x.restore.slice(i, i + IMPORT_PART) })) as ImportAnswer | null;
+    if (r?.status !== "ok") return finish(r, saved);
+    restored += r.restored ?? 0;
+    saved = true;
+  }
+  const total: ImportAnswer = { status: "duplicate", counted: 0, adjusted: 0, added: 0, filled: 0, archived: 0, restored };
+  for (const part of importParts(x)) {
+    const r = await run("inv_import_apply", args(part));
+    if (r === "missing" || !r || (r.status !== "ok" && r.status !== "duplicate")) {
+      if (saved) refreshed();
+      return finish(r, saved);
+    }
+    saved = true;
+    if (r.status === "ok") total.status = "ok";
+    for (const k of ["counted", "adjusted", "added", "filled", "archived"] as const) total[k] = (total[k] ?? 0) + (r[k] ?? 0);
+  }
+  refreshed();
+  return finish(total);
 }
 
 export async function saveInventorySettings(input: { personName: string; phone: string }): Promise<ActionResult> {

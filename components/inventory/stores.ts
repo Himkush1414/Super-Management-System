@@ -2,11 +2,12 @@
 
 import { useSyncExternalStore } from "react";
 import type { InvHistory } from "@/lib/inventory/types";
+import { onAccountSessionEnd } from "@/lib/account-session";
 
 /**
  * Two small client stores for the Inventory screens. Both live for the tab
  * (module scope), hold only what this signed-in browser itself read or
- * saved, and are cleared on sign-out by the full page load that follows.
+ * saved, and are cleared when the dashboard is left (sign-out).
  */
 
 // ── history: one fetch per product, shared, invalidated after a save ─────
@@ -174,3 +175,12 @@ export function loadPartyIndex(): Promise<PartyIndex> {
 export function invalidatePartyIndex() {
   partyIndex = null;
 }
+
+onAccountSessionEnd(() => {
+  history.clear();
+  saved.clear();
+  savedMins.clear();
+  pageStale = false;
+  partyIndex = null;
+  emit();
+});

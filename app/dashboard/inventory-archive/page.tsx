@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
+import { RefreshOnRevisit } from "@/components/dashboard/RefreshOnRevisit";
+import { renderStamp } from "@/lib/render-stamp";
 import { getArchiveList } from "@/lib/inventory/data";
 import { ArchivePage } from "@/components/inventory/ArchivePage";
 
@@ -17,5 +19,10 @@ export default async function InventoryArchiveRoute() {
   const ctx = await requireSession({ inventory: true });
   if (!ctx.can("inventory.view")) redirect("/dashboard/orders");
   const data = await dataP;
-  return <ArchivePage products={data.products} deleted={data.deleted} canManage={ctx.can("inventory.manage")} />;
+  return (
+    <>
+      <RefreshOnRevisit stamp={renderStamp()} />
+      <ArchivePage products={data.products} deleted={data.deleted} canManage={ctx.can("inventory.manage")} />
+    </>
+  );
 }

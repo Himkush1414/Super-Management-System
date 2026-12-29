@@ -10,6 +10,7 @@ import { formatQty, parseQty, valueOf } from "@/lib/inventory/numbers";
 import { activeCustomColumns, countingApplies, pageExtras, pageMonthFields, pageProducts, visibleCustomColumns, type InvPage3 } from "@/lib/inventory/types";
 import { addPartyName, partyLines, type PartyLine } from "@/lib/inventory/party";
 import { monthOf } from "@/lib/inventory/ledger";
+import { useKeepFresh } from "@/lib/realtime";
 import { EmptyInventory } from "./EmptyInventory";
 import { ProductList } from "./ProductList";
 import { SummaryCards } from "./Overview";
@@ -39,7 +40,11 @@ type Props = {
   showAnalytics: boolean;
 };
 
+/** The stock tables aren't live: an open page reads again this often. */
+const FRESH_MS = 180_000;
+
 export function InventoryPage(props: Props) {
+  useKeepFresh(FRESH_MS);
   return (
     <ToastProvider>
       <InventoryInner {...props} />

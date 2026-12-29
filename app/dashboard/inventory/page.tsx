@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
+import { RefreshOnRevisit } from "@/components/dashboard/RefreshOnRevisit";
+import { renderStamp } from "@/lib/render-stamp";
 import { getInventoryPage } from "@/lib/inventory/data";
 import { InventoryPage } from "@/components/inventory/InventoryPage";
 
@@ -27,5 +29,10 @@ export default async function InventoryRoute({ searchParams }: { searchParams: P
   // a past month is the admin tier's month selector only
   const data = asked && !ctx.isAdminTier ? await getInventoryPage(null) : await dataP;
 
-  return <InventoryPage data={data} canManage={ctx.can("inventory.manage")} showAnalytics={ctx.isAdminTier} />;
+  return (
+    <>
+      <RefreshOnRevisit stamp={renderStamp()} />
+      <InventoryPage data={data} canManage={ctx.can("inventory.manage")} showAnalytics={ctx.isAdminTier} />
+    </>
+  );
 }

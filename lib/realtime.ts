@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { Freshness } from "@/lib/freshness";
 
 type Binding = {
   event?: "INSERT" | "UPDATE" | "DELETE" | "*";
@@ -28,6 +29,7 @@ type Chan = { on: (...args: unknown[]) => Chan; subscribe: (cb?: (status: Status
  * doesn't replay what changed meanwhile, so the caller re-reads instead.
  * Returns a cleanup function.
  */
+let joins = 0;
 function subscribeAsUser(channelName: string, bindings: Binding[], onResync?: () => void): () => void {
   const supabase = createClient();
   let channel: Chan | null = null;
@@ -35,10 +37,14 @@ function subscribeAsUser(channelName: string, bindings: Binding[], onResync?: ()
 
   void supabase.auth.getSession().then(({ data: { session } }) => {
     if (cancelled || !session) return;
-    supabase.realtime.setAuth(session.access_token);
+    // no argument: the client looks the token up itself, now and at every
+    // rejoin, so it is never the one from an hour ago
+    void supabase.realtime.setAuth();
     // supabase-js overloads for "postgres_changes" are awkward to satisfy
     // generically; the runtime contract is stable.
-    let ch = supabase.channel(channelName) as unknown as Chan;
+    // A new name every time: a page left and opened again at once would get the
+    // channel that is still closing, and adding listeners to that one throws.
+    let ch = supabase.channel(`${channelName}~${++joins}`) as unknown as Chan;
     for (const b of bindings) {
       ch = ch.on(
         "postgres_changes",
@@ -89,54 +95,33 @@ export function useRealtime(
 
   useEffect(
     () =>
-      subscribeAsUser(channelName, [
-        { event, table, filter, cb: (payload) => cbRef.current(payload) },
-      ]),
+      subscribeAsUser(
+        channelName,
+        [{ event, table, filter, cb: (payload) => cbRef.current(payload) }],
+        // what was sent while the connection was down is never replayed
+        () => current?.changed(),
+      ),
     [channelName, table, filter, event],
   );
 }
 
 export type LiveTable = { table: string; filter?: string };
 
-/** A tab hidden longer than this refreshes once when it is shown again. */
-const HIDDEN_REFRESH_MS = 60_000;
+// ── one refresher per tab (lib/freshness.ts) ─────────────────────────────
+
+let current: Freshness | null = null;
 
 /**
- * Refresh the current route's server data when any of `tables` changes.
- *
- * One channel for all tables, and bursts are coalesced: a single stage
- * advance emits an orders UPDATE *and* an order_stage_events INSERT, which
- * used to trigger two full route refreshes back to back (each one also
- * invalidating and re-running every link prefetch on the page). Now they
- * collapse into one refresh, and a hidden tab defers its refresh until it is
- * visible again.
+ * In the dashboard shell, once: reads the page again when the tab is shown
+ * after a while, the Android app comes back ("nr-app-resume") or the
+ * connection returns, and carries out the live changes below. The page is
+ * re-read in place: scroll, open rows and typed text stay.
  */
-export function useLiveRefresh(channelName: string, tables: LiveTable[], debounceMs = 400) {
-  // Also refreshed: after the live connection comes back (changes made while
-  // it was down are never replayed), and when a tab that was hidden for a
-  // while is shown again (a sleeping laptop may not notice the drop at
-  // once). Every viewer refreshes after the same change, so each waits a
-  // random extra 0-600 ms: the refreshes reach the server spread out.
+export function useFreshness() {
   const router = useRouter();
-  const key = JSON.stringify(tables);
-
   useEffect(() => {
-    const subs = JSON.parse(key) as LiveTable[];
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let dirty = false;
-
-    const flush = () => {
-      if (document.hidden) {
-        dirty = true;
-        return;
-      }
-      dirty = false;
-      router.refresh();
-    };
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = setTimeout(flush, debounceMs + Math.floor(Math.random() * 600));
-    };
+    const f = new Freshness({ refresh: () => router.refresh(), hidden: () => document.hidden });
+    current = f;
     let hiddenAt = document.hidden ? Date.now() : 0;
     const onVisible = () => {
       if (document.hidden) {
@@ -145,30 +130,68 @@ export function useLiveRefresh(channelName: string, tables: LiveTable[], debounc
       }
       const away = hiddenAt ? Date.now() - hiddenAt : 0;
       hiddenAt = 0;
-      if (dirty || away > HIDDEN_REFRESH_MS) flush();
+      f.shown(away);
     };
-
-    const unsubscribe = subscribeAsUser(
-      channelName,
-      subs.map((t) => ({ table: t.table, filter: t.filter, cb: schedule })),
-      schedule,
-    );
+    const back = () => f.returned();
     document.addEventListener("visibilitychange", onVisible);
-
+    window.addEventListener("nr-app-resume", back);
+    window.addEventListener("online", back);
     return () => {
-      clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
-      unsubscribe();
+      window.removeEventListener("nr-app-resume", back);
+      window.removeEventListener("online", back);
+      f.drop();
+      if (current === f) current = null;
     };
-  }, [channelName, key, debounceMs, router]);
+  }, [router]);
 }
 
 /**
- * Live unread-notification count. `initial` is the server snapshot; realtime
- * INSERTs bump a local delta on top of it, and callers can reset to zero.
+ * Refresh the current route's server data when any of `tables` changes, and
+ * after the live connection was lost and came back. One channel for all
+ * tables; bursts and hidden tabs are handled by lib/freshness.ts.
  */
-export function useUnreadCount(userId: string, initial: number) {
+export function useLiveRefresh(channelName: string, tables: LiveTable[]) {
+  const key = JSON.stringify(tables);
+  useEffect(() => {
+    const changed = () => current?.changed();
+    const unsubscribe = subscribeAsUser(
+      channelName,
+      (JSON.parse(key) as LiveTable[]).map((t) => ({ table: t.table, filter: t.filter, cb: changed })),
+      changed,
+    );
+    return () => {
+      current?.drop();
+      unsubscribe();
+    };
+  }, [channelName, key]);
+}
+
+/**
+ * For a page whose tables aren't live (Inventory): read again every `ms`
+ * while it is on screen. A hidden tab asks for nothing.
+ */
+export function useKeepFresh(ms: number) {
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!document.hidden && navigator.onLine) current?.changed();
+    }, ms);
+    return () => clearInterval(id);
+  }, [ms]);
+}
+
+/**
+ * Live unread-notification count. `initial` is the server's count and
+ * `stamp` is new with every server render: a fresh count always wins, and
+ * realtime INSERTs add to it in between.
+ */
+export function useUnreadCount(userId: string, initial: number, stamp: string) {
   const [count, setCount] = useState(initial);
+  const [seen, setSeen] = useState(stamp);
+  if (seen !== stamp) {
+    setSeen(stamp);
+    setCount(initial);
+  }
 
   const bump = useCallback(() => setCount((c) => c + 1), []);
   useRealtime(

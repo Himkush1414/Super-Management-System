@@ -134,27 +134,38 @@ The totals always match the screen.
   Type its serial to confirm. It can't be undone (a copy is kept in the database).
   A product with history shows *"Has history, can only be restored"*.
 
+- **Adding a product with an archived serial:** the app says *"This product is in the Archive"*.
+  Tap **Restore it**, or type a new serial.
+
 ## 10. Import from document
 
 Have the balances in a file? **Inventory settings → Import from document** (or the button in the
 blue *products need balance* box).
 
-1. **Choose a file:** a PDF with text, Word (.docx), Excel (.xlsx) or CSV, up to 4 MB.
-   It is read on the phone only: it is never uploaded or saved.
+1. **Choose a file:** a PDF with text, Word (.docx), Excel (.xlsx) or CSV, up to 25 MB
+   and 20,000 rows. It is read on the phone only: it is never uploaded or saved. **Cancel** stops the reading.
 2. **Columns:** check that Serial No and Balance point at the right columns (change them if not).
-3. **Preview:** *Matched* (now vs in the file), *New products*, *Not in file*, *Need review*.
+3. **Preview:** *Matched* (now vs in the file), *New products*, *Not in file*, *Need review*, *In the Archive*.
    Nothing has changed yet.
 4. **Products not in the file:** leave them (*Keep as they are*) or tick the ones to archive.
 5. Tap **Review and apply**, check the counts, **Apply import**.
 
 - Matched balances are saved as **Stock count** lines, exactly like typing them.
-- Rows that need review (no serial, duplicate serial, empty or negative balance, archived product)
+- Rows that need review (no serial, duplicate serial, empty or negative balance)
   are **not** applied: fix them by hand or in the file.
+- **In the Archive:** the file has a serial that belongs to an archived product. *Leave in the Archive*, or
+  *Restore* it: it comes back with its history and the balance from the file.
 - Empty rate / specification are filled from the file only where the product has none.
 - A **scan or a photo** can't be read: use the balance screen instead.
 - Until 1 December 2026 an import only adds new products (balances count from December).
 
-## 11. Good habits
+## 11. Quicker ways
+
+- **Empty list:** two big buttons, **Import from document** and **Add product**.
+- **On the phone:** every product has **Receive** and **Issue** buttons; the quantity box is ready to type in.
+- **Colour at the edge of a row:** blue = pending, orange = low, red = out of stock.
+
+## 12. Good habits
 
 - On the 1st, count and enter every balance **before** the first receipt or issue of the month.
 - Record receipts **the same day**, with the **Party** and **Challan No**.

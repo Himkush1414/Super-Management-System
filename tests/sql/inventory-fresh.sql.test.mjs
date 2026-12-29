@@ -3,6 +3,7 @@
 // (0034). PGlite (Postgres 17, in-process), fake data only.
 import "../helpers/alias.mjs";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -362,4 +363,12 @@ test("old months and past exports read the same after the archive (as-of.ts)", a
   assert.equal(bySerial(pg)["ZZ-804"].is_active, false);
   const cur = await page(db, ids.admin);
   assert.equal(pageAsOf(cur, await archivedRows()), cur);
+});
+
+test("0034_verify.sql: every row says ok", async () => {
+  const { db } = await setup();
+  const sql = readFileSync(new URL("../../supabase/scripts/0034_verify.sql", import.meta.url), "utf8");
+  const rows = (await db.query(sql)).rows;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.filter((r) => !r.ok), []);
 });

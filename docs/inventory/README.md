@@ -160,6 +160,8 @@ The fast screen (**Enter balances**) lists the products that were pending when i
 |---|---|
 | **Where** | The **Archive** tab (menu, below Inventory): `/dashboard/inventory-archive`. |
 | **List** | Every archived product: serial, description, specification, archived date, last balance; instant search. Archived products stay out of the main list, the totals and the alerts (as before; the main list's *Archived* chip still shows them too). |
+| **One serial, one product** | A serial belongs to one product for good, also in the Archive. Adding it by hand or by import never fails on a duplicate: the app says *"This product is in the Archive: Restore it or use a new serial"* and offers both. A restored product keeps its whole history; an import then sets its balance with a stock count. |
+| **Old months** | A closed month, and an export that ends in one, keep the products that were active when it ended, also those archived since (`lib/inventory/as-of.ts`). |
 | **Restore** | One, or many with the check boxes, after a confirmation. `inv_restore_products` only flips the product back to active and logs it: the ledger and balances never change. |
 | **Pending after a restore** | A restored product that existed before the current month and has no stock count in it is **Pending** until counted; one added this month comes back confirmed. (Derived, like every pending state.) |
 | **Delete** | Only an archived product with **zero history**: no ledger entry, no stock count, no closed-month snapshot (for example, added by mistake). The serial must be typed to confirm. Products with history show *"Has history, can only be restored"* instead of a Delete button. |
@@ -195,10 +197,12 @@ The two existing delete guards (`inv_products_no_delete`, `inv_product_log_appen
 | **Columns** | Serial, Description, Specification, Rate, Balance / Qty, found by heading (Closing beats Opening; "Closing value" is money, not stock) or inferred from the values; every one can be changed with a dropdown. |
 | **Matching** | By serial, compared trimmed, without spaces, any case (`zz- 002` = `ZZ-002`). Without a serial: by description only when exactly one product has it. Anything else is listed as *needs review* and not applied. |
 | **Numbers** | Indian grouping (1,23,456.50), ₹ / Rs, spreadsheet leftovers (1E-13 → 0, 12.300000000001 → 12.3). Negative, blank or unreadable balances are problems, never guesses. Formulas are never calculated: only the value the spreadsheet saved is read. |
-| **Preview** | **Matched** (current vs file balance), **New products**, **Not in file**, **Need review** (duplicates, blanks, negatives, archived products). Nothing is written yet. |
+| **Preview** | **Matched** (current vs file balance), **New products**, **Not in file**, **Need review** (duplicates, blanks, negatives), and **In the Archive** (serials that belong to an archived product: leave them there, the default, or restore them). Nothing is written yet. |
 | **Apply** | After a confirm sheet with the counts: matched → a **Stock count** (like typing it by hand); new → added with the file's balance (confirmed); empty rate / specification filled only if blank (toggle, on by default); products not in the file → *Keep as they are* (default) or archive the ones you tick (restorable). |
 | **Atomic** | `inv_import_apply`: one transaction, idempotent on a batch key (a double tap applies once), everything checked again against the data as it is at that moment (if anything changed: nothing is written, read the file again). 10 imports per 10 minutes per account. |
-| **Limits** | 4 MB file, 5,000 rows, 20 s read time; zip parts capped (count, size, compression ratio, and a hard cap while inflating), macro-enabled and old binary Office files refused, no XML DOCTYPE / entities. |
+| **Limits** | 25 MB file, 20,000 rows, 600 PDF pages, 90 s read time; zip parts capped (count, size, compression ratio, and a hard cap while inflating), macro-enabled and old binary Office files refused, no XML DOCTYPE / entities. |
+| **Never freezes** | A Web Worker opens the file, with a progress bar and **Cancel** (ends the worker at once). It is ended as soon as the preview is built, so the document leaves the memory; a second worker keeps only the rows. |
+| **Large imports** | More than 1,000 rows, or anything to restore: `inv_import_apply2` (`0034`), one transaction for up to 20,000 rows. Until `0034` is on the database the app uses the older functions in steps of 1,000, up to 3,000 new products (8,000 rows) per import, and refuses a longer list before saving anything. |
 | **Before December** | Balances become stock counts from 1 December 2026 (month-start counting); until then an import only adds new products and fills blanks. |
 
 ```mermaid
@@ -207,7 +211,7 @@ sequenceDiagram
   participant A as Server action
   participant DB as Postgres
   P->>P: pick a file (in memory only)
-  P->>P: read: PDF (pdf.js worker) · Word / Excel (unzip, capped) · CSV
+  P->>P: read in a worker: PDF (pdf.js) · Word / Excel (unzip, capped) · CSV
   P->>P: columns → records → preview (matched · new · not in file · review)
   Note over P: nothing is written yet
   P->>A: applyImport(rows only, batch key)
@@ -218,7 +222,7 @@ sequenceDiagram
   DB-->>P: counts
 ```
 
-**Why in the browser:** Vercel accepts request bodies up to about 4.5 MB, so a 4 MB file would barely fit, and sending it would mean the server holds the document. Reading it on the device keeps the document off the server entirely and sends only a few kilobytes of rows; the database still checks every row again.
+**Why in the browser:** sending the file would mean the server holds the document, and Vercel accepts only about 4.5 MB. Reading it on the device keeps the document off the server entirely and sends only the rows (gzipped when long); the database still checks every row again.
 
 The earlier import script (`scripts/inventory/import-docx.mjs`) now reads through the same library (`lib/inventory/sheet-read.ts`, `sheet-map.ts`); its dry run prints exactly what it printed before.
 
@@ -376,7 +380,7 @@ erDiagram
   }
 ```
 
-Migrations: `0027` (the `inventory` role), `0028` (the module), `0029` (compact page read, indexes), `0030` (details, minimum stock, Party search), `0031` (month-start balance: stock counts, `inv_rollover2`, `inv_page3`, `inv_range_report2`), `0032` (Archive tab: list, restore, delete with a tombstone), `0033` (Import from document: `inv_import_apply`, `inv_import_runs`). Every one is additive and idempotent; the functions a migration replaced stay in place and keep working (new behaviour gets a new function name). `supabase/scripts/0031_verify.sql`, `0032_verify.sql` and `0033_verify.sql` are read-only checks to run after each.
+Migrations: `0027` (the `inventory` role), `0028` (the module), `0029` (compact page read, indexes), `0030` (details, minimum stock, Party search), `0031` (month-start balance: stock counts, `inv_rollover2`, `inv_page3`, `inv_range_report2`), `0032` (Archive tab: list, restore, delete with a tombstone), `0033` (Import from document: `inv_import_apply`, `inv_import_runs`), `0034` (large imports and restores in one transaction: `inv_import_apply2`, an index on the serial key). Every one is additive and idempotent; the functions a migration replaced stay in place and keep working (new behaviour gets a new function name). `supabase/scripts/0031_verify.sql`, `0032_verify.sql`, `0033_verify.sql` and `0034_verify.sql` are read-only checks to run after each.
 
 ## Setup
 
@@ -392,7 +396,7 @@ Environment variable **names** (values live in `.env.local`, which is gitignored
 | `INVENTORY_ENV_FILE` | the scripts, to use another env file |
 | `INVENTORY_BACKUP_DIR` | the backup script's folder (default `D:\NR-Backups\inventory`) |
 
-1. Apply the migrations in order (`0027` → `0033`) to the database, after checking them. They only add objects (0032 also points the two delete guards at their tombstone-aware functions, see [Archive](#archive)).
+1. Apply the migrations in order (`0027` → `0034`) to the database, after checking them. They only add objects (0032 also points the two delete guards at their tombstone-aware functions, see [Archive](#archive)).
 2. Create the inventory account: `node scripts/inventory/create-account.mjs`.
 3. Import the product list: run `node scripts/inventory/import-docx.mjs` (a dry run that prints counts and issues only), then add `--apply`.
 
@@ -423,10 +427,23 @@ More in [`scripts/inventory/README.md`](../../scripts/inventory/README.md).
 | `tests/sql/inventory-archive.sql.test.mjs` | 0032: the archive list, restore one or many with the ledger untouched, the pending rule after a restore, delete allowed only with zero history (and refused in the database with history, with a stock count, with a closed month, even before the month was opened), the tombstone, every other delete still refused, the role matrix |
 | `tests/inventory-import.test.mjs` | the document readers on fake PDF / Word / Excel / CSV fixtures (`tests/fixtures/import`): headings, inferred columns, Indian numbers, 1E-13, formulas never calculated, wrapped PDF lines, the app's own export read back; scans, photos, macro and old Office files, wrong type, oversized, zip bombs, XML entities, the 5,000-row limit and the deadline |
 | `tests/sql/inventory-import.sql.test.mjs` | 0033: one-transaction apply, double apply, stale previews (nothing written), blanks filled only when empty, November rules, rate limit, role matrix, nothing about the file stored, backup + restore with an import |
+| `tests/inventory-import-worker.test.mjs` | the worker: every file kind, progress, cancel, limits (rows, size, time, zip bomb), the document released, nothing about the file in the answer, large imports cut into parts |
+| `tests/sql/inventory-fresh.sql.test.mjs` | a fresh start: the archive-all script (refuses without a fresh backup, deletes nothing), 1 January with zero, new and archived products, serials in the Archive, 20,000 rows in one transaction, old months unchanged, 0034 changes nothing that exists |
 | `tests/inventory-exports.test.mjs` | the export rows and the Excel / Word files: the identity, the Adjustment column only when needed, Pending, text never a formula |
 
 ```sh
-npm test        # all of the above: 103 tests, about 25 s; CI runs it on every pull request
+npm test        # all of the above: 132 tests, about 30 s; CI runs it on every pull request
 ```
+
+### Large files, measured
+
+Fake files of 20,000 rows, every thread of the browser slowed 4× (a mid-range phone). Longest freeze = the longest time the screen could not react.
+
+| File | Size | Preview ready | Longest freeze | Memory: before → peak → after |
+|---|---:|---:|---:|---|
+| Excel | 19.4 MB | 2.5 s | 46 ms | 218 → 314 → 269 MB |
+| CSV | 20.6 MB | 4.6 s | 87 ms | 202 → 399 → 373 MB |
+| Word | 16.4 MB | 3.6 s | 49 ms | 195 → 444 → 253 MB |
+| PDF (477 pages) | 20 MB | 7.3 s | 81 ms | 217 → 440 → 380 MB |
 
 Browser checks (role matrix on every page, the flows, layout at 360 / 390 / 768 / 1024 / 1440 px, exports through the Android app's bridge) run locally against a fake Supabase that applies every migration, so RLS is the real thing.

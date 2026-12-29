@@ -299,6 +299,11 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
         </div>
       )}
 
+      {/* nothing active: the two ways to start come first, above the (zero) totals */}
+      {active === 0 && data.is_current && (
+        <EmptyInventory canManage={canManage} archived={rows.length} month={viewing} onAdd={() => setAdding(true)} />
+      )}
+
       <SummaryCards rows={rows} month={data.month} lowCount={lowRows.length} />
 
       {showAnalytics && data.trend && data.top_issued && <Charts trend={data.trend} top={data.top_issued} month={data.month} />}
@@ -324,7 +329,6 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
           activeCount={active}
           counting={counting}
           onCounted={onCounted}
-          empty={<EmptyInventory canManage={canManage && data.is_current} archived={rows.length - active} month={viewing} onAdd={() => setAdding(true)} />}
           toolbar={
             <>
               <Button

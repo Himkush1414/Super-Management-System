@@ -8,7 +8,7 @@ const BIG =
 /** No active product: the two ways to start for the store, a plain note for everyone else. */
 export function EmptyInventory({ canManage, archived, month, onAdd }: { canManage: boolean; archived: number; month: string; onAdd: () => void }) {
   return (
-    <div className="mx-auto mt-6 max-w-2xl rounded-2xl border border-border bg-panel/60 px-5 py-8 sm:px-8 sm:py-10" data-inv-empty>
+    <div className="mb-5 rounded-2xl border border-border bg-panel/60 px-5 py-6 sm:px-8 sm:py-9" data-inv-empty>
       <h2 className="text-center text-[1.125rem] font-semibold tracking-[-0.01em]">{canManage ? "Start your stock list" : "No products in the stock list"}</h2>
       <p className="mx-auto mt-1.5 max-w-md text-center text-[13.5px] leading-relaxed text-text-secondary">
         {canManage
@@ -16,7 +16,7 @@ export function EmptyInventory({ canManage, archived, month, onAdd }: { canManag
           : `The store hasn't added any products for ${month}. They show up here as soon as it does.`}
       </p>
       {canManage && (
-        <div className="mt-6 grid gap-3 sm:grid-cols-2">
+        <div className="mx-auto mt-5 grid max-w-2xl gap-3 sm:grid-cols-2">
           <Link href="/dashboard/inventory-import" className={cn(BIG, "border-transparent bg-[var(--accent-solid)] text-white")} data-inv-empty-import>
             <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white/15">
               <FileUp size={20} aria-hidden />

@@ -21,8 +21,6 @@ type Props = {
   /** every active custom column (forms) */
   formCols: InvColumn[];
   toolbar?: React.ReactNode;
-  /** shown when there is no active product at all */
-  empty: React.ReactNode;
   /** Party search: its lines (null until loaded) and a way to ask for them */
   partyLines: PartyLine[] | null;
   onPartyNeeded: () => void;
@@ -60,7 +58,7 @@ function useWidth<T extends HTMLElement>() {
 }
 
 export function ProductList({
-  rows, customCols, formCols, toolbar, empty, canManage, isCurrent, today, onRecorded, partyNames, partyLines, onPartyNeeded, lowOnly, onLowOnly, lowCount,
+  rows, customCols, formCols, toolbar, canManage, isCurrent, today, onRecorded, partyNames, partyLines, onPartyNeeded, lowOnly, onLowOnly, lowCount,
   pendingOnly, onPendingOnly, pendingCount, activeCount, counting, onCounted,
 }: Props) {
   // the fast balance screen (inventory account, current month): the products
@@ -285,7 +283,10 @@ export function ProductList({
       </div>
 
       {pool.length === 0 ? (
-        empty
+        // the current month says how to start above the totals; here only what is where
+        <p className="px-1 py-6 text-center text-[13px] text-text-secondary">
+          {archivedCount > 0 ? "No active products. Tap Archived to see the earlier ones." : isCurrent ? "No products yet." : "No products in this month."}
+        </p>
       ) : shown.length === 0 ? (
         <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-border-strong px-6 py-14 text-center">
           <PackageSearch size={28} className="mb-3 text-text-tertiary" />

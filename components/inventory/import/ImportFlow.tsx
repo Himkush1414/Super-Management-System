@@ -1,18 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FileUp, FileText, CheckCircle2, TriangleAlert, ArrowLeft, RotateCcw, ChevronDown, Info } from "lucide-react";
+import { FileUp, FileText, CheckCircle2, TriangleAlert, ArrowLeft, RotateCcw, ChevronDown, Info, Archive, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { formatINR, formatQty, paiseToText, parsePaise, parseQty, qtyToText } from "@/lib/inventory/numbers";
-import { applyImport, type ImportInput } from "@/lib/inventory/actions";
-import { LIMITS, type ReadResult } from "@/lib/inventory/sheet-read";
-import { FIELDS, FIELD_LABEL, detectColumns, planImport, serialKey, toRecords, type Detected, type KnownProduct, type Mapping, type Plan } from "@/lib/inventory/sheet-map";
+import { applyImport } from "@/lib/inventory/actions";
+import { isLongImport, type ImportRows } from "@/lib/inventory/import-rows";
+import { LIMITS } from "@/lib/inventory/sheet-read";
+import type { Compared, FileInfo } from "@/lib/inventory/import-job";
+import { FIELDS, FIELD_LABEL, serialKey, type KnownProduct, type Mapping, type Plan } from "@/lib/inventory/sheet-map";
 import { cn } from "@/lib/utils";
 import { newKey } from "../bits";
 import { Sheet } from "../Sheet";
-import { readError, readPickedFile, stopPdfWorker } from "./browser-io";
+import { DocumentReader, isCancelled, packRows, progressView, readError } from "./browser-io";
 
 export type ImportProduct = Omit<KnownProduct, "ratePaise" | "balance"> & { rate: string | null; balance: string };
 
@@ -37,119 +39,172 @@ const ACCEPT = [
   "text/csv", "text/comma-separated-values", "text/plain", "application/vnd.ms-excel",
 ].join(",");
 const SHOW = 50;
+const STEP = 200;
 
 /**
  * "Import from document": pick a file, check the columns, see the preview,
- * apply. The file is read in this browser tab's memory (lib/inventory/
- * sheet-read.ts) and never sent anywhere; only the resulting rows are, when
- * Apply is confirmed. Nothing is written before that.
+ * apply. The file is read in a worker on this device (reader.worker.ts), so
+ * the screen never freezes, and is never sent anywhere; only the resulting
+ * rows are, when Apply is confirmed. Nothing is written before that.
+ *
+ * A serial that belongs to a product in the Archive is never created again:
+ * one serial is one product with one history. Those lines are listed apart;
+ * the person restores them (the file's balance is then their stock count)
+ * or leaves them, or gives them a new serial in the file.
  */
 export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
   const router = useRouter();
   const [stage, setStage] = useState<"pick" | "reading" | "preview" | "done">("pick");
   const [error, setError] = useState<string | null>(null);
-  const [read, setRead] = useState<ReadResult | null>(null);
-  const [detected, setDetected] = useState<Detected | null>(null);
+  const [progress, setProgress] = useState<{ text: string; percent: number } | null>(null);
+  const [info, setInfo] = useState<FileInfo | null>(null);
+  const [compared, setCompared] = useState<Compared | null>(null);
+  const [comparing, setComparing] = useState(false);
   const [mapping, setMapping] = useState<Mapping | null>(null);
   const [fillBlanks, setFillBlanks] = useState(true);
   const [archiveMode, setArchiveMode] = useState<"keep" | "archive">("keep");
   const [toArchive, setToArchive] = useState<Set<string>>(new Set());
+  const [restoreMode, setRestoreMode] = useState(false);
+  const [toRestore, setToRestore] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [applyError, setApplyError] = useState<{ text: string; stale?: boolean } | null>(null);
   const [result, setResult] = useState<Extract<Awaited<ReturnType<typeof applyImport>>, { ok: true }> | null>(null);
   const [readMs, setReadMs] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const reader = useRef<DocumentReader | null>(null);
   const busy = useRef(false);
   // one key per preview: a double tap or a retry applies once; any change to the choices makes a new one
   const batch = useRef<{ key: string; fp: string } | null>(null);
 
-  useEffect(() => () => stopPdfWorker(), []);
+  // leaving the page ends the worker and frees what it holds
+  useEffect(
+    () => () => {
+      reader.current?.close();
+      reader.current = null;
+    },
+    [],
+  );
 
   const known: KnownProduct[] = useMemo(
     () => products.map((p) => ({ ...p, ratePaise: p.rate === null ? null : parsePaise(p.rate), balance: parseQty(p.balance) ?? BigInt(0) })),
     [products],
   );
+  const plan = compared?.plan ?? null;
 
-  const { plan, records, tooMany } = useMemo(() => {
-    if (!read || !detected || !mapping) return { plan: null as Plan | null, records: null, tooMany: false };
-    try {
-      const recs = toRecords(read.rows, { header: detected.header, mapping }, LIMITS.maxRows);
-      return { plan: planImport(recs.records, known), records: recs, tooMany: false };
-    } catch {
-      return { plan: null, records: null, tooMany: true };
-    }
-  }, [read, detected, mapping, known]);
+  function show(c: Compared) {
+    setCompared(c);
+    setToArchive(new Set());
+    setToRestore(new Set());
+    setRestoreMode(false);
+    setArchiveMode("keep");
+  }
 
   async function pick(file: File | undefined) {
     if (!file) return;
-    setError(null);
+    clear();
     setStage("reading");
-    const t0 = performance.now();
+    setProgress({ text: "Opening the file", percent: 0 });
+    const mine = (reader.current ??= new DocumentReader());
     try {
-      const r = await readPickedFile(file);
-      if (input.current) input.current.value = ""; // the browser lets go of the file
-      if (!r.rows.length) throw new Error("No rows were found.");
-      const d = detectColumns(r.rows);
-      setRead(r);
-      setDetected(d);
-      setMapping(d.mapping);
-      setToArchive(new Set());
-      setArchiveMode("keep");
-      setApplyError(null);
-      batch.current = null;
+      const r = await mine.read(file, known, (p) => setProgress((cur) => progressView(p, cur?.percent)));
+      setInfo(r.info);
+      setMapping(r.info.detected.mapping);
+      show(r.result);
+      setReadMs(r.ms);
       setStage("preview");
-      setReadMs(Math.round(performance.now() - t0));
     } catch (e) {
-      if (input.current) input.current.value = "";
+      if (!isCancelled(e)) setError(readError(e));
+      setStage("pick");
+    } finally {
+      setProgress(null);
+      if (input.current) input.current.value = ""; // the browser lets go of the file
+    }
+  }
+
+  async function choose(next: Mapping) {
+    setMapping(next);
+    setComparing(true);
+    try {
+      show(await reader.current!.map(next));
+      setComparing(false);
+    } catch (e) {
+      if (isCancelled(e)) return; // a newer choice is on its way
+      setComparing(false);
       setError(readError(e));
       setStage("pick");
     }
   }
 
-  function reset() {
-    setRead(null);
-    setDetected(null);
+  /** Forget everything read so far. */
+  function clear() {
+    reader.current?.close();
+    setInfo(null);
+    setCompared(null);
     setMapping(null);
     setResult(null);
     setError(null);
     setApplyError(null);
+    setComparing(false);
+    batch.current = null;
+  }
+
+  function reset() {
+    clear();
     setStage("pick");
   }
 
-  // what Apply would send (built from the preview only)
-  const payload: ImportInput | null = useMemo(() => {
-    if (!plan) return null;
-    const counts = countsAllowed ? plan.matched.map((m) => ({ id: m.product.id, key: serialKey(m.product.serial_no), counted: qtyToText(m.file) })) : [];
-    const added = plan.added.map((a) => ({
-      serial: a.record.serial, description: a.record.description, specification: a.record.specification,
-      rate: a.ratePaise === null ? null : paiseToText(a.ratePaise), balance: qtyToText(a.balance),
-    }));
-    const fills = fillBlanks
-      ? plan.matched.filter((m) => m.fill.specification || m.fill.ratePaise !== undefined).map((m) => ({
-          id: m.product.id, specification: m.fill.specification ?? null, rate: m.fill.ratePaise === undefined ? null : paiseToText(m.fill.ratePaise),
-        }))
-      : [];
-    const archive = archiveMode === "archive" ? plan.notInFile.filter((p) => toArchive.has(p.id)).map((p) => p.id) : [];
-    return { batchKey: "", rows: plan.rows, counts, added, fills, archive };
-  }, [plan, countsAllowed, fillBlanks, archiveMode, toArchive]);
+  // a file chosen while the page was still starting (slow phone) sends no change event React can hear
+  const pickEarly = useEffectEvent(() => void pick(input.current?.files?.[0]));
+  useEffect(() => pickEarly(), []);
+
+  // how much Apply would send (the rows themselves are put together when it is confirmed)
+  const restoring = useMemo(() => (plan ? plan.archived.filter((m) => toRestore.has(m.product.id)) : []), [plan, toRestore]);
+  const fills = useMemo(
+    () => (plan && fillBlanks ? [...plan.matched, ...restoring].filter((m) => m.fill.specification || m.fill.ratePaise !== undefined) : []),
+    [plan, fillBlanks, restoring],
+  );
+  const archiveCount = archiveMode === "archive" ? toArchive.size : 0;
+  const total = plan ? (countsAllowed ? plan.matched.length : 0) + plan.added.length + fills.length + archiveCount + restoring.length : 0;
+
+  function rowsToSend(p: Plan): ImportRows {
+    return {
+      batchKey: "", rows: p.rows,
+      counts: countsAllowed
+        ? [...p.matched, ...restoring].map((m) => ({ id: m.product.id, key: serialKey(m.product.serial_no), counted: qtyToText(m.file) }))
+        : [],
+      added: p.added.map((a) => ({
+        serial: a.record.serial, description: a.record.description, specification: a.record.specification,
+        rate: a.ratePaise === null ? null : paiseToText(a.ratePaise), balance: qtyToText(a.balance),
+      })),
+      fills: fills.map((m) => ({ id: m.product.id, specification: m.fill.specification ?? null, rate: m.fill.ratePaise === undefined ? null : paiseToText(m.fill.ratePaise) })),
+      archive: archiveMode === "archive" ? p.notInFile.filter((x) => toArchive.has(x.id)).map((x) => x.id) : [],
+      restore: restoring.map((m) => m.product.id),
+    };
+  }
 
   async function apply() {
-    if (!payload || busy.current) return;
-    const fp = JSON.stringify(payload);
-    if (fp.length > 1_900_000) {
-      setApplyError({ text: "This import is too large to send at once. Split the file in two and import each part." });
-      return;
-    }
-    batch.current = batch.current && batch.current.fp === fp ? batch.current : { key: newKey(), fp };
+    if (!plan || busy.current) return;
     busy.current = true;
     setSaving(true);
     setApplyError(null);
     try {
-      const res = await applyImport({ ...payload, batchKey: batch.current.key });
+      const rows = rowsToSend(plan);
+      const fp = JSON.stringify(rows);
+      batch.current = batch.current?.fp === fp ? batch.current : { key: newKey(), fp };
+      const send = { ...rows, batchKey: batch.current.key };
+      const packed = await packRows(JSON.stringify(send));
+      if (packed && packed.length > 1_900_000) {
+        setApplyError({ text: "This import is too large to send at once. Split the file in two and import each part." });
+        return;
+      }
+      const res = await applyImport(packed ? { packed } : send);
       if (res.ok) {
+        reader.current?.close(); // the rows aren't needed any more
         setResult(res);
         setConfirming(false);
+        setInfo(null);
+        setCompared(null);
         setStage("done");
         router.refresh();
       } else setApplyError({ text: res.error, stale: res.stale });
@@ -161,8 +216,8 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
     }
   }
 
-  const changed = plan ? plan.matched.filter((m) => m.diff !== BigInt(0)).length : 0;
-  const fillCount = payload?.fills.length ?? 0;
+  const changed = plan ? [...plan.matched, ...restoring].filter((m) => m.diff !== BigInt(0)).length : 0;
+  const long = plan ? isLongImport({ batchKey: "", rows: 0, counts: plan.matched as never[], added: plan.added as never[], fills: fills as never[], archive: new Array(archiveCount).fill(""), restore: restoring as never[] }) : false;
 
   return (
     <>
@@ -188,6 +243,7 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
             <li><span className="font-semibold text-text">{result.added}</span> new product{result.added === 1 ? "" : "s"}</li>
             <li><span className="font-semibold text-text">{result.filled}</span> empty rate / specification filled</li>
             <li><span className="font-semibold text-text">{result.archived}</span> archived (restorable from the Archive tab)</li>
+            {result.restored > 0 && <li><span className="font-semibold text-text">{result.restored}</span> restored from the Archive</li>}
           </ul>
           <div className="mt-4 flex flex-wrap gap-2">
             <Link href="/dashboard/inventory" className="nr-interactive inline-flex h-11 items-center rounded-lg bg-[var(--accent-solid)] px-4 text-[14px] font-medium text-white md:h-10">
@@ -201,14 +257,33 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
       ) : (
         <>
           <section className="rounded-xl border border-border bg-panel/60 p-5">
+            {stage === "reading" && (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-accent/40 px-4 py-8 text-center" data-inv-import-reading>
+                <p className="text-[15px] font-medium text-text" role="status">{progress?.text ?? "Reading the file"}…</p>
+                <div
+                  role="progressbar"
+                  aria-label="Reading the file"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progress?.percent ?? 0}
+                  className="h-2 w-full max-w-xs overflow-hidden rounded-full bg-overlay/[0.08]"
+                >
+                  <div className="h-full w-full origin-left rounded-full bg-[var(--accent-solid)] transition-transform duration-150 motion-reduce:transition-none" style={{ transform: `scaleX(${(progress?.percent ?? 0) / 100})` }} />
+                </div>
+                <p className="tnum text-[12.5px] text-text-tertiary">{progress?.percent ?? 0}% · on this device, you can keep scrolling</p>
+                <Button type="button" variant="secondary" className="h-11 md:h-10" onClick={() => reader.current?.close()} data-inv-import-cancel>
+                  <X size={14} /> Cancel
+                </Button>
+              </div>
+            )}
             <label
               className={cn(
-                "nr-interactive flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border-strong px-4 py-8 text-center hover:border-accent/50",
-                stage === "reading" && "pointer-events-none opacity-70",
+                "nr-interactive flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border-strong px-4 py-8 text-center hover:border-accent/50 focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/40",
+                stage === "reading" && "hidden",
               )}
             >
               <FileUp size={26} className="text-accent" aria-hidden />
-              <span className="text-[15px] font-medium text-text">{stage === "reading" ? "Reading the file…" : read ? "Choose another file" : "Choose a file"}</span>
+              <span className="text-[15px] font-medium text-text">{info ? "Choose another file" : "Choose a file"}</span>
               <span className="text-[12.5px] text-text-tertiary">PDF with text, Word .docx, Excel .xlsx or CSV · up to {LIMITS.maxBytes / 1024 / 1024} MB · {LIMITS.maxRows.toLocaleString("en-IN")} rows</span>
               <input
                 ref={input}
@@ -231,16 +306,16 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
             )}
           </section>
 
-          {stage === "preview" && read && detected && mapping && (
+          {stage === "preview" && info && mapping && (
             <>
               <section className="mt-5 rounded-xl border border-border bg-panel/60" aria-labelledby="inv-import-cols">
                 <div className="border-b border-border px-5 py-3.5">
                   <h2 id="inv-import-cols" className="text-[15px] font-semibold">Columns</h2>
                   <p className="mt-1 text-[13px] text-text-secondary">
-                    {read.kind.toUpperCase()} · {read.rows.length.toLocaleString("en-IN")} rows read{readMs !== null ? ` in ${(readMs / 1000).toFixed(1)} s` : ""}.{" "}
-                    {detected.header >= 0 ? "Found by their headings." : "No headings found: guessed from the values."} Change any that is wrong.
+                    {info.kind.toUpperCase()} · {info.rows.toLocaleString("en-IN")} rows read{readMs !== null ? ` in ${(readMs / 1000).toFixed(1)} s` : ""}.{" "}
+                    {info.detected.header >= 0 ? "Found by their headings." : "No headings found: guessed from the values."} Change any that is wrong.
                   </p>
-                  {read.notes.map((n) => (
+                  {info.notes.map((n) => (
                     <p key={n} className="mt-1 text-[12.5px] text-text-tertiary">{n}</p>
                   ))}
                 </div>
@@ -253,25 +328,25 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
                         value={mapping[f] ?? ""}
                         onChange={(e) => {
                           const v = e.target.value === "" ? null : Number(e.target.value);
-                          setMapping((m) => ({ ...(m as Mapping), [f]: v }));
+                          void choose({ ...mapping, [f]: v });
                         }}
                         className="mt-1.5 h-11 w-full rounded-lg border border-border-strong bg-bg-subtle px-2 text-[14px] text-text md:h-10"
                         data-inv-map={f}
                       >
                         <option value="">— none —</option>
-                        {Array.from({ length: detected.width }, (_, i) => (
+                        {Array.from({ length: info.detected.width }, (_, i) => (
                           <option key={i} value={i}>
-                            {colLabel(i)}{detected.header >= 0 && read.rows[detected.header][i]?.trim() ? `: ${read.rows[detected.header][i].trim().slice(0, 28)}` : ""}
+                            {colLabel(i)}{info.headings[i] ? `: ${info.headings[i]}` : ""}
                           </option>
                         ))}
                       </select>
-                      <span className="mt-1 block text-[11.5px] font-normal text-text-tertiary">{detected.how[f] === "heading" ? "by heading" : detected.how[f] === "inferred" ? "guessed" : "not found"}</span>
+                      <span className="mt-1 block text-[11.5px] font-normal text-text-tertiary">{info.detected.how[f] === "heading" ? "by heading" : info.detected.how[f] === "inferred" ? "guessed" : "not found"}</span>
                     </label>
                   ))}
                 </div>
               </section>
 
-              {tooMany && (
+              {compared && !plan && (
                 <p role="alert" className="mt-4 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2 text-[13px] text-status-danger">
                   The file has more than {LIMITS.maxRows.toLocaleString("en-IN")} rows. Split it and import each part.
                 </p>
@@ -282,11 +357,11 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
                 </p>
               )}
 
-              {plan && records && (
+              {plan && compared && (
                 <Preview
                   plan={plan}
-                  repeated={records.repeatedHeadings}
-                  artefacts={records.artefacts}
+                  repeated={compared.repeatedHeadings}
+                  artefacts={compared.artefacts}
                   countsAllowed={countsAllowed}
                   countsFrom={countsFrom}
                   fillBlanks={fillBlanks}
@@ -295,6 +370,10 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
                   onArchiveMode={setArchiveMode}
                   toArchive={toArchive}
                   onToArchive={setToArchive}
+                  restoreMode={restoreMode}
+                  onRestoreMode={setRestoreMode}
+                  toRestore={toRestore}
+                  onToRestore={setToRestore}
                 />
               )}
 
@@ -302,7 +381,7 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
                 <div className="sticky bottom-0 z-10 -mx-4 mt-5 border-t border-border bg-bg/90 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="tnum mr-auto text-[12.5px] text-text-secondary">
-                      {countsAllowed ? `${plan.matched.length} balances` : "0 balances"} · {plan.added.length} new · {fillCount} fills · {payload?.archive.length ?? 0} to archive · {plan.problems.length} need review
+                      {comparing ? "Comparing…" : <>{countsAllowed ? plan.matched.length : 0} balances · {plan.added.length} new{restoring.length > 0 && <> · {restoring.length} to restore</>} · {fills.length} fills · {archiveCount} to archive · {plan.problems.length} need review</>}
                     </p>
                     <Button type="button" variant="secondary" className="h-11 md:h-10" onClick={reset}>
                       <RotateCcw size={14} /> Start over
@@ -310,7 +389,7 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
                     <Button
                       type="button"
                       className="h-11 md:h-10"
-                      disabled={!payload || mapping.balance === null || mapping.serial === null || (payload.counts.length + payload.added.length + payload.fills.length + payload.archive.length === 0)}
+                      disabled={comparing || mapping.balance === null || mapping.serial === null || total === 0}
                       onClick={() => setConfirming(true)}
                       data-inv-import-apply
                     >
@@ -324,14 +403,15 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
         </>
       )}
 
-      {confirming && payload && plan && (
-        <Sheet open onClose={() => !saving && setConfirming(false)} busy={saving} title="Apply this import?" description="Everything below is saved together, or nothing is.">
+      {confirming && plan && (
+        <Sheet open onClose={() => !saving && setConfirming(false)} busy={saving} title="Apply this import?" description={long ? "If the connection drops, confirm again: nothing is saved twice." : "Everything below is saved together, or nothing is."}>
           <div className="space-y-4 text-[13.5px]">
             <ul className="tnum space-y-1.5 rounded-xl border border-border bg-bg-subtle px-4 py-3">
-              <li><span className="font-semibold">{payload.counts.length}</span> balances recorded as <span className="font-medium">Stock count</span> ({countsAllowed ? `${changed} change the balance` : "not this month"})</li>
-              <li><span className="font-semibold">{payload.added.length}</span> new products</li>
-              <li><span className="font-semibold">{payload.fills.length}</span> empty rate / specification filled (never overwritten)</li>
-              <li><span className="font-semibold">{payload.archive.length}</span> products not in the file archived (restorable)</li>
+              {restoring.length > 0 && <li><span className="font-semibold">{restoring.length}</span> restored from the Archive, with their history</li>}
+              <li><span className="font-semibold">{countsAllowed ? plan.matched.length + restoring.length : 0}</span> balances recorded as <span className="font-medium">Stock count</span> ({countsAllowed ? `${changed} change the balance` : "not this month"})</li>
+              <li><span className="font-semibold">{plan.added.length}</span> new products</li>
+              <li><span className="font-semibold">{fills.length}</span> empty rate / specification filled (never overwritten)</li>
+              <li><span className="font-semibold">{archiveCount}</span> products not in the file archived (restorable)</li>
               <li className="text-text-tertiary"><span className="font-semibold">{plan.problems.length}</span> rows need review and are <span className="font-medium">not</span> applied</li>
             </ul>
             {applyError && (
@@ -358,7 +438,7 @@ export function ImportFlow({ products, countsAllowed, countsFrom }: Props) {
 const colLabel = (i: number) => `Column ${i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(64 + Math.floor(i / 26)) + String.fromCharCode(65 + (i % 26))}`;
 
 function Preview({
-  plan, repeated, artefacts, countsAllowed, countsFrom, fillBlanks, onFillBlanks, archiveMode, onArchiveMode, toArchive, onToArchive,
+  plan, repeated, artefacts, countsAllowed, countsFrom, fillBlanks, onFillBlanks, archiveMode, onArchiveMode, toArchive, onToArchive, restoreMode, onRestoreMode, toRestore, onToRestore,
 }: {
   plan: Plan;
   repeated: number;
@@ -371,6 +451,10 @@ function Preview({
   onArchiveMode: (v: "keep" | "archive") => void;
   toArchive: Set<string>;
   onToArchive: (v: Set<string>) => void;
+  restoreMode: boolean;
+  onRestoreMode: (v: boolean) => void;
+  toRestore: Set<string>;
+  onToRestore: (v: Set<string>) => void;
 }) {
   const changed = plan.matched.filter((m) => m.diff !== BigInt(0)).length;
   const tiles = [
@@ -381,6 +465,34 @@ function Preview({
   ];
   return (
     <div className="mt-5 space-y-4" data-inv-import-preview>
+      {plan.archived.length > 0 && (
+        <section className="rounded-xl border border-accent/40 bg-accent/[0.06] p-4" data-inv-import-archived>
+          <p className="flex items-start gap-2 text-[14px] font-semibold text-text">
+            <Archive size={16} className="mt-0.5 shrink-0 text-accent" />
+            {plan.archived.length === 1 ? "1 product in the file is in the Archive" : `${plan.archived.length.toLocaleString("en-IN")} products in the file are in the Archive`}
+          </p>
+          <p className="mt-1 text-[13px] text-text-secondary">
+            Restore {plan.archived.length === 1 ? "it" : "them"} or use a new serial. A restored product keeps its history
+            {countsAllowed ? ", and its balance becomes the one in the file" : ""}.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-x-5">
+            <label className="inline-flex min-h-11 items-center gap-2 text-[13.5px]">
+              <input type="radio" name="inv-archived" checked={!restoreMode} onChange={() => { onRestoreMode(false); onToRestore(new Set()); }} /> Leave in the Archive (not applied)
+            </label>
+            <label className="inline-flex min-h-11 items-center gap-2 text-[13.5px]">
+              <input type="radio" name="inv-archived" checked={restoreMode} onChange={() => { onRestoreMode(true); onToRestore(new Set(plan.archived.map((m) => m.product.id))); }} data-inv-import-restore />
+              Restore{restoreMode ? ` (${toRestore.size.toLocaleString("en-IN")} chosen)` : ""}
+            </label>
+          </div>
+          <PickList
+            key={restoreMode ? "pick" : "list"}
+            items={plan.archived.map((m) => ({ id: m.product.id, serial: m.product.serial_no, text: m.product.description, end: formatQty(m.file) }))}
+            verb="Restore"
+            picked={restoreMode ? toRestore : null}
+            onPicked={onToRestore}
+          />
+        </section>
+      )}
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         {tiles.map((t) => (
           <div key={t.label} className={cn("rounded-xl border border-border bg-panel/60 px-4 py-3", t.warn && "border-status-warning/40")}>
@@ -407,13 +519,14 @@ function Preview({
         <Table
           head={["Serial No", "Description", "Current", "In the file", "Change"]}
           right={[false, false, true, true, true]}
-          rows={plan.matched.map((m) => [
+          items={plan.matched}
+          row={(m) => [
             m.product.serial_no + (m.byDescription ? " (by description)" : ""),
             m.product.description,
             m.product.pending ? "Pending" : formatQty(m.product.balance),
             formatQty(m.file),
             m.diff === BigInt(0) ? "same" : `${m.diff > BigInt(0) ? "+" : ""}${formatQty(m.diff)}`,
-          ])}
+          ]}
         />
       </Group>
 
@@ -421,7 +534,8 @@ function Preview({
         <Table
           head={["Serial No", "Description", "Specification", "Rate", "Balance"]}
           right={[false, false, false, true, true]}
-          rows={plan.added.map((a) => [a.record.serial, a.record.description, a.record.specification || "—", a.ratePaise === null ? "—" : formatINR(a.ratePaise), formatQty(a.balance)])}
+          items={plan.added}
+          row={(a) => [a.record.serial, a.record.description, a.record.specification || "—", a.ratePaise === null ? "—" : formatINR(a.ratePaise), formatQty(a.balance)]}
         />
       </Group>
 
@@ -438,39 +552,20 @@ function Preview({
               <label className="inline-flex min-h-11 items-center gap-2 md:min-h-0">
                 <input type="radio" name="inv-missing" checked={archiveMode === "archive"} onChange={() => onArchiveMode("archive")} data-inv-import-archive /> Archive the ones I tick
               </label>
-              {archiveMode === "archive" && (
-                <button type="button" className="text-accent underline-offset-2 hover:underline" onClick={() => onToArchive(toArchive.size === plan.notInFile.length ? new Set() : new Set(plan.notInFile.map((p) => p.id)))}>
-                  {toArchive.size === plan.notInFile.length ? "Untick all" : "Tick all"}
-                </button>
-              )}
             </div>
           </div>
         )}
-        <ul className="divide-y divide-border rounded-lg border border-border text-[13px]">
-          {plan.notInFile.slice(0, 500).map((p) => (
-            <li key={p.id} className="flex items-center gap-3 px-3 py-2">
-              {archiveMode === "archive" && (
-                <input
-                  type="checkbox"
-                  aria-label={`Archive ${p.serial_no}`}
-                  checked={toArchive.has(p.id)}
-                  onChange={() => {
-                    const next = new Set(toArchive);
-                    if (next.has(p.id)) next.delete(p.id);
-                    else next.add(p.id);
-                    onToArchive(next);
-                  }}
-                />
-              )}
-              <span className="tnum font-medium">{p.serial_no}</span>
-              <span className="min-w-0 truncate text-text-secondary">{p.description}</span>
-            </li>
-          ))}
-        </ul>
+        <PickList
+          key={archiveMode}
+          items={plan.notInFile.map((p) => ({ id: p.id, serial: p.serial_no, text: p.description }))}
+          verb="Archive"
+          picked={archiveMode === "archive" ? toArchive : null}
+          onPicked={onToArchive}
+        />
       </Group>
 
       <Group title={`Need review (${plan.problems.length})`} open={plan.problems.length > 0 && plan.problems.length <= 30} id="problems" warn={plan.problems.length > 0}>
-        <Table head={["Line", "Serial / description", "Why"]} right={[true, false, false]} rows={plan.problems.map((p) => [String(p.line), p.serial, p.reason])} />
+        <Table head={["Line", "Serial / description", "Why"]} right={[true, false, false]} items={plan.problems} row={(p) => [String(p.line), p.serial, p.reason]} />
       </Group>
 
       <label className="flex items-start gap-2.5 rounded-lg border border-border px-3 py-2.5 text-[13px]">
@@ -496,10 +591,65 @@ function Group({ title, open, id, children, warn }: { title: string; open: boole
   );
 }
 
-function Table({ head, right, rows }: { head: string[]; right: boolean[]; rows: string[][] }) {
-  const [all, setAll] = useState(false);
-  if (!rows.length) return <p className="px-1 py-2 text-[13px] text-text-tertiary">None.</p>;
-  const shown = all ? rows : rows.slice(0, SHOW);
+/** Products to look through, with a tick each when `picked` is given. Long lists open in steps. */
+function PickList({ items, verb, picked, onPicked }: {
+  items: { id: string; serial: string; text: string; end?: string }[];
+  verb: string;
+  picked: Set<string> | null;
+  onPicked: (v: Set<string>) => void;
+}) {
+  const [limit, setLimit] = useState(SHOW);
+  if (!items.length) return null;
+  const every = picked !== null && picked.size === items.length;
+  return (
+    <>
+      {picked && (
+        <button type="button" className="mb-1 inline-flex min-h-11 items-center text-[13px] font-medium text-accent underline-offset-2 hover:underline md:min-h-8" onClick={() => onPicked(every ? new Set() : new Set(items.map((p) => p.id)))}>
+          {every ? "Untick all" : "Tick all"}
+        </button>
+      )}
+      <ul className="max-h-80 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-bg-subtle/40 text-[13px]">
+        {items.slice(0, limit).map((p) => (
+          <li key={p.id}>
+            <label className={cn("flex items-center gap-3 px-3 py-2", picked && "min-h-11 cursor-pointer md:min-h-9")}>
+              {picked && (
+                <input
+                  type="checkbox"
+                  className="size-4 accent-[var(--accent-solid)]"
+                  aria-label={`${verb} ${p.serial}`}
+                  checked={picked.has(p.id)}
+                  onChange={() => {
+                    const next = new Set(picked);
+                    if (next.has(p.id)) next.delete(p.id);
+                    else next.add(p.id);
+                    onPicked(next);
+                  }}
+                />
+              )}
+              <span className="tnum shrink-0 font-medium">{p.serial}</span>
+              <span className="min-w-0 flex-1 truncate text-text-secondary">{p.text}</span>
+              {p.end !== undefined && <span className="tnum shrink-0 font-medium">{p.end}</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <More shown={limit} total={items.length} onMore={() => setLimit((l) => l + STEP)} />
+    </>
+  );
+}
+
+function More({ shown, total, onMore }: { shown: number; total: number; onMore: () => void }) {
+  if (shown >= total) return null;
+  return (
+    <button type="button" className="mt-2 inline-flex min-h-11 items-center gap-1 px-2 text-[12.5px] font-medium text-accent md:min-h-0" onClick={onMore}>
+      <FileText size={13} /> Show {Math.min(STEP, total - shown)} more ({(total - shown).toLocaleString("en-IN")} left)
+    </button>
+  );
+}
+
+function Table<T>({ head, right, items, row }: { head: string[]; right: boolean[]; items: T[]; row: (item: T) => string[] }) {
+  const [limit, setLimit] = useState(SHOW);
+  if (!items.length) return <p className="px-1 py-2 text-[13px] text-text-tertiary">None.</p>;
   return (
     <>
       <div className="overflow-x-auto">
@@ -508,19 +658,15 @@ function Table({ head, right, rows }: { head: string[]; right: boolean[]; rows: 
             <tr>{head.map((h, i) => <th key={h} className={cn("px-2 py-1.5 font-medium", right[i] && "text-right")}>{h}</th>)}</tr>
           </thead>
           <tbody className="tnum">
-            {shown.map((r, k) => (
+            {items.slice(0, limit).map((it, k) => (
               <tr key={k} className="border-t border-border">
-                {r.map((c, i) => <td key={i} className={cn("max-w-[18rem] break-words px-2 py-1.5", right[i] && "text-right")}>{c}</td>)}
+                {row(it).map((c, i) => <td key={i} className={cn("max-w-[18rem] break-words px-2 py-1.5", right[i] && "text-right")}>{c}</td>)}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {rows.length > SHOW && (
-        <button type="button" className="mt-2 inline-flex min-h-11 items-center gap-1 px-2 text-[12.5px] font-medium text-accent md:min-h-0" onClick={() => setAll((v) => !v)}>
-          <FileText size={13} /> {all ? "Show fewer" : `Show all ${rows.length}`}
-        </button>
-      )}
+      <More shown={limit} total={items.length} onMore={() => setLimit((l) => l + STEP)} />
     </>
   );
 }

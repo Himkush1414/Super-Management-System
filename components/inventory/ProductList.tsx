@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Search, X, PackageSearch, Archive, TriangleAlert, Truck, ClipboardList } from "lucide-react";
+import { ChevronDown, Search, X, PackageSearch, Archive, TriangleAlert, Truck, ClipboardList, ArrowDownToLine, ArrowUpFromLine } from "lucide-react";
 import { buildIndex, search } from "@/lib/inventory/search";
 import { formatINR, formatQty, parseQty, sum } from "@/lib/inventory/numbers";
 import { matchParty, partyKey, type PartyLine } from "@/lib/inventory/party";
@@ -11,10 +11,10 @@ import { Expand, Highlight } from "./bits";
 import { customText, rowLow, type Row } from "./model";
 import { PartyInput } from "./PartyInput";
 import { CountList, type CountedEvent } from "./CountList";
-import { ProductPanel, type PanelProps } from "./ProductPanel";
+import { ProductPanel, type EntryStart, type PanelProps } from "./ProductPanel";
 import { prefetchHistory } from "./stores";
 
-type PanelShared = Omit<PanelProps, "row" | "customCols" | "formCols">;
+type PanelShared = Omit<PanelProps, "row" | "customCols" | "formCols" | "start">;
 type Props = {
   rows: Row[];
   customCols: InvColumn[];
@@ -76,6 +76,8 @@ export function ProductList({
   const partyMatches = useMemo(() => (partyOn && partyLines ? matchParty(partyLines, deferredParty) : null), [partyOn, partyLines, deferredParty]);
   const [showArchived, setShowArchived] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // Receive / Issue tapped on a card: the form opens on it, ready to type
+  const [start, setStart] = useState<EntryStart | null>(null);
   const [limit, setLimit] = useState(FIRST_ROWS);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -149,7 +151,14 @@ export function ProductList({
   }, []);
 
   // stable props, so a toggle or a keystroke re-renders only the rows that changed
-  const toggle = useCallback((id: string) => setOpenId((cur) => (cur === id ? null : id)), []);
+  const toggle = useCallback((id: string) => {
+    setStart(null);
+    setOpenId((cur) => (cur === id ? null : id));
+  }, []);
+  const quick = useCallback((id: string, kind: "receive" | "issue") => {
+    setStart((cur) => ({ kind, n: (cur?.n ?? 0) + 1 }));
+    setOpenId(id);
+  }, []);
   const panel = useMemo<PanelShared>(
     () => ({ canManage, isCurrent, today, onRecorded, partyNames, counting, onCounted }),
     [canManage, isCurrent, today, onRecorded, partyNames, counting, onCounted],
@@ -165,6 +174,7 @@ export function ProductList({
       >
         {/* one row from 1024 px; with the Pending chip as well, from 1280 px (the search keeps its width) */}
         <div className={cn("flex flex-col gap-2.5", crowded ? "xl:flex-row xl:items-center" : "lg:flex-row lg:items-center")}>
+          {pool.length > 0 && (
           <div className={cn("flex flex-col gap-2 sm:flex-row", crowded ? "xl:max-w-2xl xl:flex-1" : "lg:max-w-2xl lg:flex-1")}>
           <div className="relative flex-1">
             <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-text-tertiary" />
@@ -211,6 +221,7 @@ export function ProductList({
             />
           </div>
           </div>
+          )}
           <div className={cn("flex flex-wrap items-center justify-end gap-2", crowded ? "xl:ml-auto xl:flex-nowrap" : "lg:ml-auto lg:flex-nowrap")}>
             <p className={cn("tnum mr-auto whitespace-nowrap text-[12.5px] text-text-tertiary", crowded ? "xl:mr-1" : "lg:mr-1")} aria-live="polite" aria-atomic="true" data-inv-count>
               {filtering
@@ -271,19 +282,15 @@ export function ProductList({
         </div>
       </div>
 
-      {shown.length === 0 ? (
+      {pool.length === 0 ? (
+        // the current month says how to start above the totals; here only what is where
+        <p className="px-1 py-6 text-center text-[13px] text-text-secondary">
+          {archivedCount > 0 ? "No active products. Tap Archived to see the earlier ones." : isCurrent ? "No products yet." : "No products in this month."}
+        </p>
+      ) : shown.length === 0 ? (
         <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-border-strong px-6 py-14 text-center">
           <PackageSearch size={28} className="mb-3 text-text-tertiary" />
-          {pool.length === 0 ? (
-            <>
-              <p className="text-sm font-medium">No products yet</p>
-              <p className="mt-1 max-w-sm text-[13px] text-text-secondary">
-                {canManage ? "Add the first product to start recording stock." : "The store hasn't added any products yet."}
-              </p>
-            </>
-          ) : (
-            <>
-              {partyOn && !partyLines ? (
+          {partyOn && !partyLines ? (
                 <p className="text-sm font-medium">Loading the party list…</p>
               ) : (
                 <>
@@ -303,7 +310,7 @@ export function ProductList({
                   </p>
                 </>
               )}
-              <button
+          <button
                 type="button"
                 onClick={() => {
                   setQuery("");
@@ -315,8 +322,6 @@ export function ProductList({
               >
                 Clear all filters
               </button>
-            </>
-          )}
         </div>
       ) : countMode ? (
         <div className={cn("mt-4 transition-opacity", stale && "opacity-70")} data-stale={stale || undefined}>
@@ -393,6 +398,8 @@ export function ProductList({
                   query={deferred}
                   open={openId === r.id}
                   onToggle={toggle}
+                  onQuick={quick}
+                  start={openId === r.id ? start : null}
                   template={template}
                   minWidth={minWidth}
                   viewW={viewW}
@@ -432,6 +439,8 @@ const ProductRow = memo(function ProductRow({
   query,
   open,
   onToggle,
+  onQuick,
+  start,
   template,
   minWidth,
   viewW,
@@ -445,6 +454,8 @@ const ProductRow = memo(function ProductRow({
   query: string;
   open: boolean;
   onToggle: (id: string) => void;
+  onQuick: (id: string, kind: "receive" | "issue") => void;
+  start: EntryStart | null;
   template: string;
   minWidth: string;
   viewW: number;
@@ -455,14 +466,19 @@ const ProductRow = memo(function ProductRow({
   const zero = r.is_active && !r.pending && r.b === ZERO;
   const low = rowLow(r);
   const panelId = `inv-panel-${r.id}`;
+  const writable = panel.canManage && panel.isCurrent && r.is_active;
   const customs = customCols.map((c) => [c, customText(r, c)] as const);
+  // the state in the margin, seen while scrolling: pending, below minimum / out
+  const bar = r.pending ? "var(--accent)" : zero && r.min !== null ? "var(--status-danger)" : low ? "var(--status-warning)" : null;
   return (
     <li
+      style={bar ? { ["--bar" as string]: bar } : undefined}
       className={cn(
         "rounded-xl border border-border bg-panel/60 md:rounded-none md:border-0 md:border-b md:bg-transparent md:last:border-b-0",
+        bar ? "shadow-[inset_3px_0_0_var(--bar)]" : (!r.is_active && "border-dashed md:border-solid"),
         open && "border-border-strong md:bg-overlay/[0.025]",
         // off-screen rows skip layout and paint until scrolled near
-        !open && "[contain-intrinsic-size:auto_9rem] [content-visibility:auto] md:[contain-intrinsic-size:auto_3.25rem]",
+        !open && "[contain-intrinsic-size:auto_12rem] [content-visibility:auto] md:[contain-intrinsic-size:auto_3.25rem]",
       )}
     >
       <button
@@ -477,7 +493,7 @@ const ProductRow = memo(function ProductRow({
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60",
         )}
       >
-        <span className="tnum col-span-3 row-start-1 text-[12px] font-semibold tracking-[0.02em] text-accent md:sticky md:left-0 md:col-span-1 md:row-auto md:flex md:items-center md:bg-bg md:px-3 md:py-3 md:text-[13px] md:tracking-normal md:text-text md:group-hover:bg-[color-mix(in_srgb,var(--bg)_97%,var(--overlay))]">
+        <span className={cn("tnum col-span-3 row-start-1 text-[12px] font-semibold tracking-[0.02em] text-accent md:sticky md:left-0 md:col-span-1 md:row-auto md:flex md:items-center md:bg-bg md:px-3 md:py-3 md:text-[13px] md:tracking-normal md:text-text md:group-hover:bg-[color-mix(in_srgb,var(--bg)_97%,var(--overlay))]", bar && "md:shadow-[inset_3px_0_0_var(--bar)]")}>
           <Highlight text={r.serial_no} query={query} />
         </span>
         <span className="col-span-3 row-start-2 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:row-auto md:mt-0 md:flex-nowrap md:px-3 md:py-3">
@@ -488,7 +504,7 @@ const ProductRow = memo(function ProductRow({
           {low && !zero && <Chip tone="warn">Low · min {formatQty(r.min)}</Chip>}
           {zero && r.min !== null && <Chip tone="danger">Out of stock</Chip>}
         </span>
-        <span className="col-span-4 mt-0.5 text-[13px] text-text-secondary empty:hidden md:col-span-1 md:mt-0 md:line-clamp-2 md:flex md:items-center md:px-3 md:py-3">
+        <span className="col-span-4 mt-0.5 text-[13px] text-text-secondary max-md:empty:hidden md:col-span-1 md:mt-0 md:line-clamp-2 md:flex md:items-center md:px-3 md:py-3">
           {r.specification ? <Highlight text={r.specification} query={query} /> : null}
         </span>
         {/* figures: a strip under the card on phones, four table cells from 768px */}
@@ -535,16 +551,50 @@ const ProductRow = memo(function ProductRow({
           </span>
         )}
         {party && party.length > 0 && <PartyLineView lines={party} />}
-        <span className="col-span-4 mt-2 flex items-center justify-end gap-1 text-[12px] font-medium text-text-tertiary md:col-span-1 md:mt-0 md:justify-center">
-          <span className="md:hidden">{open ? "Close" : panel.canManage && panel.isCurrent && r.is_active ? "Receive · Issue · History" : "History"}</span>
+        <span className={cn("col-span-4 mt-2 flex items-center justify-end gap-1 text-[12px] font-medium text-text-tertiary md:col-span-1 md:mt-0 md:justify-center", writable && "max-md:hidden")}>
+          <span className="md:hidden">{open ? "Close" : "History"}</span>
           <ChevronDown size={16} className={cn("transition-transform duration-200 motion-reduce:transition-none", open && "rotate-180 md:text-text")} />
         </span>
       </button>
 
+      {/* phones: straight to the form with one tap (the md+ table opens it with the row) */}
+      {writable && (
+        <div className="-mt-1 grid grid-cols-[1fr_1fr_auto] gap-2 px-4 pb-3.5 md:hidden">
+          {(["receive", "issue"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => onQuick(r.id, k)}
+              onPointerDown={() => prefetchHistory(r.id)}
+              aria-label={`${k === "receive" ? "Receive" : "Issue"} ${r.serial_no}`}
+              className={cn(
+                "nr-interactive nr-press inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border text-[13.5px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
+                k === "receive" ? "border-status-success/30 bg-status-success/[0.08] text-status-success" : "border-status-info/30 bg-status-info/[0.08] text-status-info",
+              )}
+              data-inv-quick={k}
+            >
+              {k === "receive" ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}
+              {k === "receive" ? "Receive" : "Issue"}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => onToggle(r.id)}
+            onPointerDown={() => prefetchHistory(r.id)}
+            aria-expanded={open}
+            aria-controls={panelId}
+            className="nr-interactive inline-flex h-11 items-center justify-center gap-1 rounded-lg px-2.5 text-[12.5px] font-medium text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          >
+            {open ? "Close" : "History"}
+            <ChevronDown size={16} className={cn("transition-transform duration-200 motion-reduce:transition-none", open && "rotate-180")} />
+          </button>
+        </div>
+      )}
+
       <Expand open={open} id={panelId}>
         {/* stays in view while the md+ table scrolls sideways */}
         <div className="md:sticky md:left-0" style={viewW ? { maxWidth: viewW } : undefined} data-inv-panel>
-          <ProductPanel row={r} customCols={customCols} formCols={formCols} {...panel} />
+          <ProductPanel row={r} customCols={customCols} formCols={formCols} start={start} {...panel} />
         </div>
       </Expand>
     </li>

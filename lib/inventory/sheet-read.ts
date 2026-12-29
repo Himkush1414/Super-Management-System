@@ -35,36 +35,48 @@ export class SheetError extends Error {
 }
 export type SheetErrorCode =
   | "too_big" | "empty" | "image" | "scanned" | "macro" | "old_office" | "encrypted" | "unsupported"
-  | "zip_bomb" | "corrupt" | "timeout" | "too_many_rows" | "no_table";
+  | "zip_bomb" | "corrupt" | "timeout" | "too_many_rows" | "no_table" | "cancelled";
 
 /** Limits for one import. */
 export const LIMITS = {
   /** the file itself */
-  maxBytes: 4 * 1024 * 1024,
+  maxBytes: 25 * 1024 * 1024,
   /** rows of data (after the header) */
-  maxRows: 5000,
+  maxRows: 20_000,
+  /** a 20,000-row list prints on about 500 pages */
+  maxPdfPages: 600,
   maxColumns: 60,
   /** zip */
   maxEntries: 2000,
-  maxEntryBytes: 40 * 1024 * 1024,
-  maxTotalBytes: 80 * 1024 * 1024,
+  /** one part, unpacked: 20,000 rows of a Word table are about 60 MB of XML */
+  maxEntryBytes: 100 * 1024 * 1024,
+  maxTotalBytes: 160 * 1024 * 1024,
   /** a part larger than 1 MB may not be compressed more than this (a zip bomb is ~1000:1) */
   maxRatio: 250,
   /** whole read */
-  timeoutMs: 20_000,
+  timeoutMs: 90_000,
   /** one cell */
   maxCellChars: 2000,
 };
 
 export type Inflate = (data: Uint8Array, maxOut: number) => Promise<Uint8Array>;
 
-/** A deadline: throws "timeout" once passed. */
-export function deadline(ms = LIMITS.timeoutMs) {
+/** Called often while reading: throws once the time is up; `part` (0..1) is how much of this step is done. */
+export type Check = (part?: number) => void;
+
+/** A deadline: throws "timeout" once passed. `onPart` hears how far the current step is. */
+export function deadline(ms = LIMITS.timeoutMs, onPart?: (part: number) => void): Check {
   const end = Date.now() + ms;
-  return () => {
+  return (part) => {
     if (Date.now() > end) throw new SheetError("timeout", "The file took too long to read.");
+    if (part !== undefined) onPart?.(part);
   };
 }
+
+/** The steps of a read, for the progress line. */
+export type ReadStep = "unpack" | "pages" | "rows";
+
+const tooManyRows = () => new SheetError("too_many_rows", `The file has more than ${LIMITS.maxRows.toLocaleString("en-IN")} rows. Split it and import each part.`);
 
 // ── what is it? ─────────────────────────────────────────────────────────
 
@@ -215,13 +227,13 @@ export function xmlDecode(s: string): string {
 type Tag = { name: string; close: boolean; self: boolean; attrs: string; start: number; end: number };
 
 /** Every tag of an XML text, in order (comments, PIs and CDATA skipped). Linear. */
-function* tags(xml: string, check: () => void): Generator<Tag> {
+function* tags(xml: string, check: Check): Generator<Tag> {
   let i = 0;
   let n = 0;
   while (true) {
     const lt = xml.indexOf("<", i);
     if (lt < 0) return;
-    if (++n % 20000 === 0) check();
+    if (++n % 20000 === 0) check(lt / xml.length);
     if (xml.startsWith("<!--", lt)) {
       const e = xml.indexOf("-->", lt + 4);
       i = e < 0 ? xml.length : e + 3;
@@ -313,7 +325,7 @@ export function docxTables(xml: string, check = deadline()): DocxRead {
         if (depth !== 1 || t.self) break;
         if (!t.close) row = [];
         else if (row && table) {
-          if (++rows > LIMITS.maxRows + 50) throw new SheetError("too_many_rows", `The file has more than ${LIMITS.maxRows} rows.`);
+          if (++rows > LIMITS.maxRows + 50) throw tooManyRows();
           table.push(row);
           row = null;
         }
@@ -473,9 +485,10 @@ export function xlsxRows(xml: string, shared: string[], check = deadline()): Xls
         if (!t.close) {
           const n = Number(attr(t.attrs, "r") ?? rowIndex + 2) - 1;
           rowIndex = Number.isFinite(n) && n > rowIndex ? n : rowIndex + 1;
+          // checked before the gap is filled: a file may claim any row number
+          if (rowIndex > LIMITS.maxRows + 50) throw tooManyRows();
           // empty rows in between keep the row numbers honest
           while (rows.length < rowIndex) rows.push([]);
-          if (rows.length > LIMITS.maxRows + 50) throw new SheetError("too_many_rows", `The file has more than ${LIMITS.maxRows} rows.`);
           r = [];
           col = -1;
           if (t.self) {
@@ -542,7 +555,7 @@ export function csvRows(text: string, check = deadline()): string[][] {
   let field = "";
   let quoted = false;
   for (let i = 0; i < text.length; i++) {
-    if ((i & 0xffff) === 0) check();
+    if ((i & 0xffff) === 0) check(i / text.length);
     const ch = text[i];
     if (quoted) {
       if (ch === '"') {
@@ -562,7 +575,7 @@ export function csvRows(text: string, check = deadline()): string[][] {
       if (ch === "\r" && text[i + 1] === "\n") i++;
       row.push(cell(field));
       rows.push(row);
-      if (rows.length > LIMITS.maxRows + 50) throw new SheetError("too_many_rows", `The file has more than ${LIMITS.maxRows} rows.`);
+      if (rows.length > LIMITS.maxRows + 50) throw tooManyRows();
       row = [];
       field = "";
     } else field += ch;
@@ -596,7 +609,7 @@ export interface PdfItem {
 export function pdfRows(pages: PdfItem[][], check = deadline()): string[][] {
   const lines: { y: number; h: number; page: number; cells: { x0: number; x1: number; text: string }[] }[] = [];
   for (const [pageNo, items] of pages.entries()) {
-    check();
+    check(pageNo / pages.length);
     const sorted = items.filter((i) => i.str.trim()).sort((a, b) => b.y - a.y || a.x - b.x);
     const pageLines: { y: number; h: number; items: PdfItem[] }[] = [];
     for (const it of sorted) {
@@ -616,7 +629,7 @@ export function pdfRows(pages: PdfItem[][], check = deadline()): string[][] {
         } else cells.push({ x0: it.x, x1: it.x + it.w, text: it.str });
       }
       lines.push({ y: pl.y, h: pl.h, page: pageNo, cells });
-      if (lines.length > (LIMITS.maxRows + 50) * 3) throw new SheetError("too_many_rows", `The file has more than ${LIMITS.maxRows} rows.`);
+      if (lines.length > (LIMITS.maxRows + 50) * 3) throw tooManyRows();
     }
   }
   if (!lines.length) return [];
@@ -697,12 +710,14 @@ interface PdfDoc {
 
 /**
  * A PDF's text pieces per page, with pdf.js. Hardened: no eval, no font
- * installation, no scripts or forms (XFA off), at most 300 pages, the
- * deadline checked between pages. A password-protected PDF is refused.
+ * installation, no scripts or forms (XFA off), at most LIMITS.maxPdfPages
+ * pages, the deadline checked between pages. A password-protected PDF is
+ * refused. pdf.js takes ownership of the bytes: `own` hands it the caller's
+ * buffer (which is then empty) instead of a second copy of the file.
  */
-export async function pdfTextItems(pdfjs: PdfJs, bytes: Uint8Array, check: () => void): Promise<PdfItem[][]> {
+export async function pdfTextItems(pdfjs: PdfJs, bytes: Uint8Array, check: Check, own = false): Promise<PdfItem[][]> {
   const task = pdfjs.getDocument({
-    data: bytes.slice(), // pdf.js takes ownership of the buffer
+    data: own ? bytes : bytes.slice(),
     isEvalSupported: false,
     disableFontFace: true,
     useSystemFonts: false,
@@ -720,10 +735,10 @@ export async function pdfTextItems(pdfjs: PdfJs, bytes: Uint8Array, check: () =>
     throw new SheetError("corrupt", "The PDF is damaged or can't be read.");
   }
   try {
-    if (doc.numPages > 300) throw new SheetError("too_many_rows", "The PDF has too many pages for a product list.");
+    if (doc.numPages > LIMITS.maxPdfPages) throw new SheetError("too_many_rows", `The PDF has more than ${LIMITS.maxPdfPages} pages. Split it and import each part.`);
     const out: PdfItem[][] = [];
     for (let n = 1; n <= doc.numPages; n++) {
-      check();
+      check((n - 1) / doc.numPages);
       const page = await doc.getPage(n);
       const tc = await page.getTextContent();
       const items: PdfItem[] = [];
@@ -760,8 +775,9 @@ export interface ReadResult {
  */
 export async function readSheet(
   bytes: Uint8Array,
-  io: { inflate: Inflate; pdfItems: (bytes: Uint8Array, check: () => void) => Promise<PdfItem[][]> },
-  check = deadline(),
+  io: { inflate: Inflate; pdfItems: (bytes: Uint8Array, check: Check) => Promise<PdfItem[][]> },
+  check: Check = deadline(),
+  onStep?: (step: ReadStep) => void,
 ): Promise<ReadResult> {
   if (bytes.length > LIMITS.maxBytes) throw new SheetError("too_big", `The file is larger than ${LIMITS.maxBytes / 1024 / 1024} MB.`);
   const s = sniff(bytes);
@@ -771,17 +787,21 @@ export async function readSheet(
   if (s === "binary") throw new SheetError("unsupported", "This kind of file is not supported. Use PDF, Word (.docx), Excel (.xlsx) or CSV.");
   const notes: string[] = [];
   if (s === "pdf") {
+    onStep?.("pages");
     const pages = await io.pdfItems(bytes, check);
     const chars = pages.reduce((a, p) => a + p.reduce((b, i) => b + i.str.trim().length, 0), 0);
     if (chars < 20) throw new SheetError("scanned", "This PDF has no readable text (a scan or a photo). It is not supported: use manual entry.");
+    onStep?.("rows");
     const rows = pdfRows(pages, check);
     return { kind: "pdf", rows, notes };
   }
   if (s === "text") {
+    onStep?.("rows");
     const rows = csvRows(decodeText(bytes), check);
     return { kind: "csv", rows, notes };
   }
   // zip: Word or Excel
+  onStep?.("unpack");
   const entries = zipDirectory(bytes);
   check();
   const kind = await officeKind(bytes, entries, io.inflate);
@@ -792,6 +812,7 @@ export async function readSheet(
   if (kind === "docx") {
     const doc = await part("word/document.xml");
     if (doc === null) throw new SheetError("corrupt", "The Word file is damaged.");
+    onStep?.("rows");
     const r = docxTables(doc, check);
     const rows = r.tables.flat().map((row) => row.map(cell));
     if (!rows.length) {
@@ -806,10 +827,11 @@ export async function readSheet(
   if (wb === null || rels === null) throw new SheetError("corrupt", "The Excel file is damaged.");
   const sheets = xlsxSheets(wb, rels, check);
   const sharedXml = await part("xl/sharedStrings.xml");
-  const shared = sharedXml ? xlsxSharedStrings(sharedXml, check) : [];
+  const shared = sharedXml ? xlsxSharedStrings(sharedXml, () => check()) : [];
   for (const sh of sheets.filter((x) => !x.hidden)) {
     const xml = await part(sh.path);
     if (!xml) continue;
+    onStep?.("rows");
     const r = xlsxRows(xml, shared, check);
     if (r.rows.some((row) => row.filter((c) => c.trim()).length >= 2)) {
       if (sheets.length > 1) notes.push(`Sheet "${sh.name.slice(0, 40)}" read (the first one with data).`);

@@ -78,6 +78,19 @@ snapshot rows each would get, and how many products would start the month
 pending (balance to be counted, migration 0031). It works before and after
 0031. Without `--as-of` it looks at the 1st of next month (IST).
 
+## Archive every product (a fresh start)
+
+```sh
+node scripts/inventory/archive-all.mjs                        # dry run: counts only, writes nothing
+node scripts/inventory/archive-all.mjs --apply --expect <N>   # once, right after a backup
+```
+
+Sets `is_active = false` on every active product and logs it, like the app's
+own Archive button. Nothing is deleted and every product can be restored. It
+refuses to run without a backup from the last hour that matches the database,
+when the count differs from `--expect`, or a second time. It checks inside the
+transaction that the ledger, stock counts and snapshots did not change.
+
 ## Tests
 
 `tests/sql/*.test.mjs` run every migration on an in-process Postgres

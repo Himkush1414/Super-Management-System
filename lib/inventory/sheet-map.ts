@@ -254,7 +254,7 @@ export interface Records {
 }
 
 /** The data rows under the mapping. Blank and repeated heading rows are skipped. */
-export function toRecords(rows: string[][], d: Pick<Detected, "header" | "mapping">, max = 5000): Records {
+export function toRecords(rows: string[][], d: Pick<Detected, "header" | "mapping">, max = 20_000): Records {
   const m = d.mapping;
   const out: Record_[] = [];
   let repeatedHeadings = 0;
@@ -299,7 +299,7 @@ export function toRecords(rows: string[][], d: Pick<Detected, "header" | "mappin
       balance,
     });
   });
-  if (out.length > max) throw Object.assign(new Error(`The file has more than ${max} rows.`), { code: "too_many_rows" });
+  if (out.length > max) throw Object.assign(new Error(`The file has more than ${max.toLocaleString("en-IN")} rows.`), { code: "too_many_rows" });
   return { records: out, repeatedHeadings, blank, artefacts };
 }
 
@@ -340,6 +340,12 @@ export interface Problem {
 export interface Plan {
   matched: Matched[];
   added: NewProduct[];
+  /**
+   * The file's serial belongs to a product in the Archive. Never created
+   * again (a serial is one product, with one history): the person restores
+   * it, with the file's balance, or gives the line a new serial.
+   */
+  archived: Matched[];
   /** active products the file doesn't mention */
   notInFile: KnownProduct[];
   problems: Problem[];
@@ -347,12 +353,21 @@ export interface Plan {
   rows: number;
 }
 
+/** "3, 8, 12" (at most 10 of them) */
+const lineList = (n: number[]) => n.slice(0, 10).join(", ") + (n.length > 10 ? ` and ${n.length - 10} more` : "");
+
+function push<V>(m: Map<string, V[]>, k: string, v: V) {
+  const a = m.get(k);
+  if (a) a.push(v);
+  else m.set(k, [v]);
+}
+
 const paise = (n: NumRead) => (n.kind === "ok" ? n.value / BigInt(10) : null); // thousandths of a rupee -> paise
 
 /**
  * Compare the file with the Inventory. Nothing here is written anywhere.
  *   - duplicates in the file: every line of that serial is a problem;
- *   - a serial matching an archived product: needs review (restore it first);
+ *   - a serial matching an archived product: listed apart, to restore;
  *   - no serial: matched by description only if exactly one product has it;
  *   - a blank, unreadable or negative balance: a problem;
  *   - a new product needs a description (the Inventory requires one).
@@ -362,23 +377,24 @@ export function planImport(records: Record_[], products: KnownProduct[]): Plan {
   const byDesc = new Map<string, KnownProduct[]>();
   for (const p of products) {
     const k = serialKey(p.serial_no);
-    byKey.set(k, [...(byKey.get(k) ?? []), p]);
+    push(byKey, k, p);
     if (p.is_active) {
       const dk = descKey(p.description);
-      if (dk) byDesc.set(dk, [...(byDesc.get(dk) ?? []), p]);
+      if (dk) push(byDesc, dk, p);
     }
   }
   const lines = new Map<string, number[]>();
-  for (const r of records) if (r.key) lines.set(r.key, [...(lines.get(r.key) ?? []), r.line]);
+  for (const r of records) if (r.key) push(lines, r.key, r.line);
 
   const matched: Matched[] = [];
   const added: NewProduct[] = [];
+  const archived: Matched[] = [];
   const problems: Problem[] = [];
   const seen = new Set<string>();
   for (const r of records) {
     const label = r.serial || r.description.slice(0, 40) || "(blank)";
     if (r.key && (lines.get(r.key)?.length ?? 0) > 1) {
-      problems.push({ line: r.line, serial: label, reason: `Duplicate serial in the file (lines ${lines.get(r.key)!.join(", ")}).` });
+      problems.push({ line: r.line, serial: label, reason: `Duplicate serial in the file (lines ${lineList(lines.get(r.key)!)}).` });
       continue;
     }
     let target: KnownProduct | undefined;
@@ -404,10 +420,6 @@ export function planImport(records: Record_[], products: KnownProduct[]): Plan {
       problems.push({ line: r.line, serial: label, reason: `Another line already matched ${target.serial_no}: needs review.` });
       continue;
     }
-    if (target && !target.is_active) {
-      problems.push({ line: r.line, serial: label, reason: `${target.serial_no} is archived: restore it first, then import again.` });
-      continue;
-    }
     if (r.balance.kind === "empty") {
       problems.push({ line: r.line, serial: label, reason: "No balance." });
       continue;
@@ -430,7 +442,7 @@ export function planImport(records: Record_[], products: KnownProduct[]): Plan {
       const fill: Matched["fill"] = {};
       if (!target.specification.trim() && r.specification) fill.specification = r.specification.slice(0, 300);
       if (target.ratePaise === null && !rateBad && r.rate.kind === "ok") fill.ratePaise = paise(r.rate)!;
-      matched.push({ product: target, record: r, file: r.balance.value, diff: r.balance.value - target.balance, byDescription, fill });
+      (target.is_active ? matched : archived).push({ product: target, record: r, file: r.balance.value, diff: r.balance.value - target.balance, byDescription, fill });
     } else {
       if (!r.description) {
         problems.push({ line: r.line, serial: label, reason: "New serial without a description: needs review." });
@@ -450,7 +462,7 @@ export function planImport(records: Record_[], products: KnownProduct[]): Plan {
   const matchedIds = new Set(matched.map((m) => m.product.id));
   const mentioned = new Set(records.map((r) => r.key).filter(Boolean));
   const notInFile = products.filter((p) => p.is_active && !matchedIds.has(p.id) && !mentioned.has(serialKey(p.serial_no)));
-  return { matched, added, notInFile, problems, rows: records.length };
+  return { matched, added, archived, notInFile, problems, rows: records.length };
 }
 
 // ── the earlier import script's sheet mapping (moved here, unchanged) ───

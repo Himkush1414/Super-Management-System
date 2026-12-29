@@ -10,6 +10,7 @@ import { formatQty, parseQty, valueOf } from "@/lib/inventory/numbers";
 import { activeCustomColumns, countingApplies, pageExtras, pageMonthFields, pageProducts, visibleCustomColumns, type InvPage3 } from "@/lib/inventory/types";
 import { addPartyName, partyLines, type PartyLine } from "@/lib/inventory/party";
 import { monthOf } from "@/lib/inventory/ledger";
+import { EmptyInventory } from "./EmptyInventory";
 import { ProductList } from "./ProductList";
 import { SummaryCards } from "./Overview";
 import { ToastProvider, useToast } from "./Toast";
@@ -261,7 +262,7 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
       )}
 
       {pendingCount > 0 && (
-        <div className="mb-3 flex flex-col gap-3 rounded-xl border border-accent/35 bg-accent/[0.07] px-4 py-3 sm:flex-row sm:items-center" role="status" data-inv-pending-banner>
+        <div className="mb-3 flex flex-col gap-3 rounded-xl border border-accent/35 bg-accent/[0.07] px-4 py-3 sm:max-md:flex-row sm:max-md:items-center lg:flex-row lg:items-center" role="status" data-inv-pending-banner>
           <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
             <ClipboardList size={17} />
           </span>
@@ -296,6 +297,11 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
             )}
           </span>
         </div>
+      )}
+
+      {/* nothing active: the two ways to start come first, above the (zero) totals */}
+      {active === 0 && data.is_current && (
+        <EmptyInventory canManage={canManage} archived={rows.length} month={viewing} onAdd={() => setAdding(true)} />
       )}
 
       <SummaryCards rows={rows} month={data.month} lowCount={lowRows.length} />
@@ -336,7 +342,7 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
               >
                 <Download size={15} /> <span className="hidden sm:inline">Export</span>
               </Button>
-              {canManage && data.is_current && (
+              {canManage && data.is_current && active > 0 && (
                 <Button type="button" className="h-11 whitespace-nowrap px-3.5 sm:px-4 md:h-9" onClick={() => setAdding(true)} aria-haspopup="dialog" aria-label="Add product">
                   <Plus size={15} /> Add<span className="hidden sm:inline"> product</span>
                 </Button>

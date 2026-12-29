@@ -11,9 +11,10 @@ export default function InventoryLoading() {
           <div className="h-7 w-36 rounded-md bg-elevated" />
           <div className="h-3.5 w-80 max-w-full rounded bg-panel-2" />
         </div>
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className={`h-[86px] rounded-xl border border-border bg-panel/60 ${i === 1 ? "col-span-2 lg:col-span-1" : ""}`} />
+        {/* the summary cards' own grid: Products, Low stock, Stock value (wide), Received, Issued */}
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-4 xl:grid-cols-6">
+          {["md:order-2", "md:order-3", "col-span-2 md:order-1", "md:order-4 md:col-span-2 xl:col-span-1", "md:order-5 md:col-span-2 xl:col-span-1"].map((cls) => (
+            <div key={cls} className={`h-[6.125rem] rounded-xl border border-border bg-panel/60 ${cls}`} />
           ))}
         </div>
         <div className="mt-5 border-b border-border py-3">

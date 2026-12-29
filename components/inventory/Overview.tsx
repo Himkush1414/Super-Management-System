@@ -17,7 +17,7 @@ export function SummaryCards({ rows, month, lowCount }: { rows: Row[]; month: st
     {
       label: "Products", value: s.products.toLocaleString("en-IN"),
       // month-start balance (0031): how many are counted this month, beside the totals
-      sub: s.pending ? `${s.confirmed.toLocaleString("en-IN")} of ${s.products.toLocaleString("en-IN")} confirmed` : "active",
+      sub: s.pending ? `${s.confirmed.toLocaleString("en-IN")} of ${s.products.toLocaleString("en-IN")} confirmed` : s.products ? "active" : "none yet",
       icon: Boxes, cls: "md:order-2 xl:order-1",
     },
     { label: "Low stock", value: lowCount.toLocaleString("en-IN"), sub: `${s.zero.toLocaleString("en-IN")} out of stock`, icon: TriangleAlert, tone: lowCount || s.zero ? ("warn" as const) : undefined, cls: "md:order-3 xl:order-5" },

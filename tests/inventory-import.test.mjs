@@ -214,12 +214,12 @@ test("XML: a DOCTYPE / ENTITY (billion laughs, external entities) is refused", (
   assert.throws(() => xmlText(new TextEncoder().encode(ext)), (e) => e.code === "unsupported");
 });
 
-test("limits: more than 5,000 rows, and the read deadline", async () => {
+test("limits: more than 20,000 rows, and the read deadline", async () => {
   const lines = ["Serial No,Material Description,Balance", ...Array.from({ length: LIMITS.maxRows + 60 }, (_, i) => `ZZ-${i},Fake item ${i},1`)];
   await rejects(readSheet(new TextEncoder().encode(lines.join("\n")), io), "too_many_rows");
   // a deadline already passed: the read stops at its first check
   await rejects(readSheet(fx("fake-list.docx"), io, deadline(-1)), "timeout");
-  // 5,000 rows exactly is fine
+  // 20,000 rows exactly is fine
   const ok = ["Serial No,Material Description,Balance", ...Array.from({ length: LIMITS.maxRows }, (_, i) => `ZZ-${i},Fake item ${i},1`)];
   const r = await readSheet(new TextEncoder().encode(ok.join("\n")), io);
   assert.equal(toRecords(r.rows, detectColumns(r.rows)).records.length, LIMITS.maxRows);

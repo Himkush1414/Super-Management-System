@@ -112,6 +112,18 @@ shows what it found, and only after a confirmation saves each balance as a norma
 line. Rows it isn't sure about (no serial, the same serial twice, an empty or negative number) are
 shown for review and never guessed. Scans and photos can't be read.
 
+- Files up to 25 MB and 20,000 rows. A bar shows the progress; **Cancel** stops at once.
+- The document leaves the phone's memory as soon as the preview is there.
+
+### Starting fresh
+
+- All products can be archived in one go. Nothing is deleted: history, counts and closed months stay.
+- The Inventory page is then empty and offers **Import from document** and **Add product**.
+- Closed months keep showing the products they had.
+- One serial = one product for good. If a new product has the serial of an archived one, the app says
+  *"This product is in the Archive: Restore it or use a new serial"*.
+- On the 1st of the next month only the active products need a balance; archived ones never do.
+
 ## 4. Low-stock alert: knowing when to reorder
 
 - The store sets a **minimum stock** for each product that matters (for example: keep at least 30 of ZZ-005).

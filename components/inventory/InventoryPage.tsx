@@ -10,6 +10,7 @@ import { formatQty, parseQty, valueOf } from "@/lib/inventory/numbers";
 import { activeCustomColumns, countingApplies, pageExtras, pageMonthFields, pageProducts, visibleCustomColumns, type InvPage3 } from "@/lib/inventory/types";
 import { addPartyName, partyLines, type PartyLine } from "@/lib/inventory/party";
 import { monthOf } from "@/lib/inventory/ledger";
+import { EmptyInventory } from "./EmptyInventory";
 import { ProductList } from "./ProductList";
 import { SummaryCards } from "./Overview";
 import { ToastProvider, useToast } from "./Toast";
@@ -323,6 +324,7 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
           activeCount={active}
           counting={counting}
           onCounted={onCounted}
+          empty={<EmptyInventory canManage={canManage && data.is_current} archived={rows.length - active} month={viewing} onAdd={() => setAdding(true)} />}
           toolbar={
             <>
               <Button
@@ -336,7 +338,7 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
               >
                 <Download size={15} /> <span className="hidden sm:inline">Export</span>
               </Button>
-              {canManage && data.is_current && (
+              {canManage && data.is_current && active > 0 && (
                 <Button type="button" className="h-11 whitespace-nowrap px-3.5 sm:px-4 md:h-9" onClick={() => setAdding(true)} aria-haspopup="dialog" aria-label="Add product">
                   <Plus size={15} /> Add<span className="hidden sm:inline"> product</span>
                 </Button>

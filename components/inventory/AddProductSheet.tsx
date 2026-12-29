@@ -1,9 +1,12 @@
 "use client";
 
 import { useId, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { ArchiveRestore, FileUp } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { parsePaise, parseQty } from "@/lib/inventory/numbers";
-import { addProduct } from "@/lib/inventory/actions";
+import { formatQty, parsePaise, parseQty } from "@/lib/inventory/numbers";
+import { addProduct, restoreProducts } from "@/lib/inventory/actions";
+import { serialKey } from "@/lib/inventory/sheet-map";
 import type { InvColumn } from "@/lib/inventory/types";
 import { Field, FieldLabel } from "./bits";
 import { CustomInputs } from "./ProductPanel";
@@ -39,9 +42,14 @@ export function AddProductSheet({
   const [tried, setTried] = useState(false);
 
   const serials = useMemo(() => new Map(rows.map((r) => [r.serial_no.trim().toUpperCase(), r])), [rows]);
-  const dup = serial.trim() ? serials.get(serial.trim().toUpperCase()) : undefined;
+  // the Archive is compared like the import does: "AB 12" is the archived "ab12"
+  const archived = useMemo(() => new Map(rows.filter((r) => !r.is_active).map((r) => [serialKey(r.serial_no), r])), [rows]);
+  const dup = serial.trim() ? serials.get(serial.trim().toUpperCase()) ?? archived.get(serialKey(serial)) : undefined;
+  const inArchive = dup && !dup.is_active ? dup : undefined;
   const serialError = dup
-    ? `${dup.serial_no} already exists${dup.is_active ? "" : " (archived — restore it instead)"}.`
+    ? inArchive
+      ? "This product is in the Archive: Restore it or use a new serial."
+      : `${dup.serial_no} already exists.`
     : tried && !serial.trim()
       ? "Enter a serial number."
       : null;
@@ -80,6 +88,26 @@ export function AddProductSheet({
       } else setError(res.error);
     } catch {
       setError("No answer from the server. Please try again.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function restore() {
+    if (!inArchive || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await restoreProducts([inArchive.id]);
+      if (res.ok) {
+        toast("success", `${inArchive.serial_no} restored with its history. If it shows Pending, enter this month's balance.`);
+        reset();
+        onClose();
+      } else setError(res.error);
+    } catch {
+      setError("No answer from the server. Please try again: nothing is restored twice.");
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -125,6 +153,17 @@ export function AddProductSheet({
             {err(`${uid}-de`, descError)}
           </div>
         </div>
+        {inArchive && (
+          <div className="flex flex-col gap-3 rounded-xl border border-accent/40 bg-accent/[0.07] px-4 py-3 sm:flex-row sm:items-center" data-inv-add-archived>
+            <p className="min-w-0 flex-1 text-[13px] text-text-secondary">
+              <span className="block font-semibold text-text">{inArchive.serial_no} · {inArchive.description}</span>
+              Last balance <span className="tnum font-medium text-text">{formatQty(inArchive.b)}</span>. It comes back with its whole history.
+            </p>
+            <Button type="button" className="h-11 shrink-0" onClick={restore} loading={saving} data-inv-add-restore>
+              <ArchiveRestore size={15} /> Restore it
+            </Button>
+          </div>
+        )}
         <div>
           <FieldLabel htmlFor={`${uid}-sp`} hint="Optional">
             Specification
@@ -185,6 +224,9 @@ export function AddProductSheet({
             {error}
           </p>
         )}
+        <Link href="/dashboard/inventory-import" className="nr-interactive inline-flex min-h-11 items-center gap-1.5 text-[13px] text-text-secondary hover:text-text md:min-h-8">
+          <FileUp size={14} /> Many products? Import from document
+        </Link>
         <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
           <Button type="button" variant="secondary" size="lg" className="h-11" onClick={onClose} disabled={saving}>
             Cancel

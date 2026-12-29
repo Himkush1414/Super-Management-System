@@ -18,8 +18,12 @@ import { customText, monthLabel, type Row } from "./model";
 import { invalidateHistory, loadHistory } from "./stores";
 import type { CountedEvent } from "./CountList";
 
+/** Opened with a card's Receive / Issue button (`n` tells two taps apart). */
+export type EntryStart = { kind: "receive" | "issue"; n: number };
+
 export type PanelProps = {
   row: Row;
+  start: EntryStart | null;
   customCols: InvColumn[];
   formCols: InvColumn[];
   canManage: boolean;
@@ -45,7 +49,7 @@ function deviceToday(serverToday: string): string {
   return t < serverToday ? serverToday : t;
 }
 
-export function ProductPanel({ row, customCols, formCols, canManage, isCurrent, today, onRecorded, partyNames, counting, onCounted }: PanelProps) {
+export function ProductPanel({ row, start, customCols, formCols, canManage, isCurrent, today, onRecorded, partyNames, counting, onCounted }: PanelProps) {
   const [history, setHistory] = useState<InvHistory | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const writable = canManage && isCurrent && row.is_active;
@@ -80,7 +84,7 @@ export function ProductPanel({ row, customCols, formCols, canManage, isCurrent, 
     <div className="border-t border-border px-4 pb-5 pt-4 md:px-5">
       <div className={cn("grid gap-5", writable ? "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]" : "")}>
         {writable && (
-          <EntryForm row={row} today={today} partyNames={partyNames} onSaved={(e) => {
+          <EntryForm row={row} start={start} today={today} partyNames={partyNames} onSaved={(e) => {
             onRecorded({ productId: row.id, ...e });
             refreshHistory(true);
           }} />
@@ -148,11 +152,13 @@ function detailsFor(kind: "receive" | "issue", d: Details): EntryDetails {
 
 function EntryForm({
   row,
+  start,
   today,
   partyNames,
   onSaved,
 }: {
   row: Row;
+  start: EntryStart | null;
   today: string;
   partyNames: string[];
   onSaved: (e: {
@@ -162,7 +168,22 @@ function EntryForm({
 }) {
   const uid = useId();
   const toast = useToast();
-  const [kind, setKind] = useState<"receive" | "issue">("receive");
+  const [kind, setKind] = useState<"receive" | "issue">(start?.kind ?? "receive");
+  const form = useRef<HTMLFormElement>(null);
+  // a card's Receive / Issue button: that kind, and the first box ready to type in.
+  // With a mouse, opening a row does the same (a phone's keyboard only opens when asked)
+  const [seen, setSeen] = useState(start);
+  if (start !== seen) {
+    setSeen(start);
+    if (start) setKind(start.kind);
+  }
+  useEffect(() => {
+    if (!start && !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    form.current?.querySelector<HTMLInputElement>("input")?.focus({ preventScroll: true });
+    if (!start) return;
+    const t = setTimeout(() => form.current?.scrollIntoView({ block: "center", behavior: "smooth" }), 320); // once it has unfolded
+    return () => clearTimeout(t);
+  }, [start]);
   // month-start balance (0031): a pending product is counted first, in the same save.
   // `askCount` also turns on when the server says it's pending (another device's view, a new month)
   const [askCount, setAskCount] = useState(false);
@@ -259,6 +280,7 @@ function EntryForm({
 
   return (
     <form
+      ref={form}
       noValidate
       onSubmit={(e) => {
         e.preventDefault();

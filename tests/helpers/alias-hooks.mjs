@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 export async function resolve(specifier, context, next) {
+  if (specifier === "next/navigation") specifier = "next/navigation.js"; // Next resolves it itself; Node needs the file
   if (specifier === "server-only") return { url: "data:text/javascript,export {}", shortCircuit: true, format: "module" };
   if (specifier.startsWith("@/")) {
     const base = join(REPO, specifier.slice(2));

@@ -195,7 +195,9 @@ const CountRow = memo(function CountRow({
             aria-invalid={Boolean(error)}
             aria-describedby={error ? `${inputId}-e` : undefined}
             aria-label={`Counted balance for ${row.serial_no}`}
-            disabled={saving}
+            // not "disabled": that drops the focus, and the phone's keyboard closes and opens again on every save
+            readOnly={saving}
+            aria-busy={saving}
             className="tnum h-11 w-full rounded-lg border border-border-strong bg-bg-subtle px-3 pr-9 text-[16px] font-semibold text-text placeholder:font-normal placeholder:text-text-tertiary focus-visible:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 md:h-9 md:text-[14px]"
           />
           <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-text-tertiary" aria-hidden>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { memo, useDeferredValue, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Search, CalendarDays } from "lucide-react";
 import type { OrderRow } from "@/lib/data/orders";
@@ -29,6 +29,32 @@ const subline = (o: OrderRow) =>
     .filter(Boolean)
     .join(" · ");
 
+/** Orders painted with the page; the rest follow at once in the background. */
+const FIRST = 24;
+/** Heights that hold the place of the rows still to come (so the page doesn't jump). */
+const CARD_PX = 158;
+const ROW_PX = 58;
+
+/** What the search looks at, one lower-case text per order (a match never spans two fields). */
+const searchText = (o: OrderRow) =>
+  [...o.items.flatMap((i) => [i.product_name, i.transformer_rating]), o.client_name, o.puncher?.label, names(o), o.status]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+
+/** true from 768 px, false below, null while unknown (server): then CSS decides. */
+function useWide(): boolean | null {
+  return useSyncExternalStore(
+    (l) => {
+      const m = window.matchMedia("(min-width: 768px)");
+      m.addEventListener("change", l);
+      return () => m.removeEventListener("change", l);
+    },
+    () => window.matchMedia("(min-width: 768px)").matches as boolean | null,
+    () => null,
+  );
+}
+
 export function OrdersTable({
   orders,
   showPuncher,
@@ -42,25 +68,20 @@ export function OrdersTable({
 }) {
   const [query, setQuery] = useState("");
   const [stageFilter, setStageFilter] = useState(STAGE_FILTER_ALL);
+  const wide = useWide();
 
+  const texts = useMemo(() => new Map(orders.map((o) => [o.id, searchText(o)])), [orders]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return orders.filter((o) => {
-      if (stageFilter !== STAGE_FILTER_ALL && String(o.stage) !== stageFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return [
-        ...o.items.flatMap((i) => [i.product_name, i.transformer_rating]),
-        o.client_name,
-        o.puncher?.label,
-        names(o),
-        o.status,
-      ]
-        .filter(Boolean)
-        .some((field) => field!.toLowerCase().includes(q));
-    });
-  }, [orders, query, stageFilter]);
+    if (!q && stageFilter === STAGE_FILTER_ALL) return orders;
+    return orders.filter(
+      (o) => (stageFilter === STAGE_FILTER_ALL || String(o.stage) === stageFilter) && (!q || texts.get(o.id)!.includes(q)),
+    );
+  }, [orders, texts, query, stageFilter]);
+  // The list follows in the background: a keystroke or opening the page never waits for 200 rows.
+  const first = useMemo(() => filtered.slice(0, FIRST), [filtered]);
+  const shown = useDeferredValue(filtered, first);
+  const waiting = shown === first ? filtered.length - first.length : 0;
 
   return (
     <div className="space-y-3">
@@ -97,51 +118,24 @@ export function OrdersTable({
         </span>
       </div>
 
-      {filtered.length === 0 ? (
+      {filtered.length === 0 && shown.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border-strong px-6 py-10 text-center text-[13px] text-text-secondary">
           No orders match the current search/filter.
         </p>
       ) : (
         <>
           {/* phones: stacked cards */}
-          <ul className="space-y-2 md:hidden">
-            {filtered.map((o) => (
-              <li key={o.id}>
-                <Link
-                  href={`/dashboard/orders/${o.id}`}
-                  className="nr-interactive block rounded-xl border border-border bg-panel/60 p-4 active:bg-overlay/[0.03]"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate font-medium">{orderTitle(o)}</p>
-                      <p className="mt-0.5 truncate text-[12px] text-text-secondary">{subline(o)}</p>
-                    </div>
-                    {showPrice && (
-                      <span className="shrink-0 text-[13px] font-medium tnum">
-                        {grandTotal(o)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-3">
-                    <StageTracker stage={o.stage} compact />
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-text-tertiary">
-                    <StageBadge stage={o.stage} />
-                    {o.status !== "active" && <OrderStatusBadge status={o.status} />}
-                    <span className="tnum">Qty {totalQuantity(o)}</span>
-                    {o.expected_delivery && (
-                      <span className="inline-flex items-center gap-1">
-                        <CalendarDays size={12} /> {formatDay(o.expected_delivery)}
-                      </span>
-                    )}
-                    {showAssignees && names(o) && <span>→ {names(o)}</span>}
-                  </div>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {wide !== true && (
+            <ul className="space-y-2 md:hidden">
+              {shown.map((o) => (
+                <OrderCard key={o.id} o={o} showPrice={showPrice} showAssignees={showAssignees} />
+              ))}
+              {waiting > 0 && <li aria-hidden style={{ height: waiting * CARD_PX }} />}
+            </ul>
+          )}
 
           {/* tablet / desktop: table */}
+          {wide !== false && (
           <div className="hidden md:block">
             <Table>
               <THead>
@@ -156,50 +150,102 @@ export function OrdersTable({
                 </TR>
               </THead>
               <tbody>
-                {filtered.map((o) => (
-                  <TR key={o.id} className="group relative cursor-pointer">
-                    <TD className="min-w-[180px] xl:min-w-[220px]">
-                      <Link
-                        href={`/dashboard/orders/${o.id}`}
-                        className="font-medium text-text group-hover:text-accent after:absolute after:inset-0"
-                      >
-                        {orderTitle(o)}
-                      </Link>
-                      <span className="block text-[12px] text-text-tertiary">
-                        {subline(o)}
-                        {o.status !== "active" && (
-                          <span className="ml-1 text-status-warning">· waiting on phone</span>
-                        )}
-                      </span>
-                    </TD>
-                    {showPuncher && (
-                      <TD className="min-w-[130px] text-text-secondary">
-                        {o.puncher?.label ?? "—"}
-                      </TD>
-                    )}
-                    {showAssignees && (
-                      <TD className="min-w-[130px] max-w-[200px] text-text-secondary">
-                        {names(o) || "—"}
-                      </TD>
-                    )}
-                    <TD numeric>{totalQuantity(o)}</TD>
-                    <TD>
-                      <StageBadge stage={o.stage} />
-                    </TD>
-                    {showPrice && <TD numeric className="whitespace-nowrap font-medium">{grandTotal(o)}</TD>}
-                    <TD numeric className="whitespace-nowrap text-text-secondary">
-                      {formatDay(o.expected_delivery)}
-                      <span className="block text-[11px] text-text-tertiary">
-                        sent {formatDate(o.created_at)}
-                      </span>
-                    </TD>
-                  </TR>
+                {shown.map((o) => (
+                  <OrderLine key={o.id} o={o} showPuncher={showPuncher} showAssignees={showAssignees} showPrice={showPrice} />
                 ))}
+                {waiting > 0 && (
+                  <tr aria-hidden>
+                    <td style={{ height: waiting * ROW_PX }} />
+                  </tr>
+                )}
               </tbody>
             </Table>
           </div>
+          )}
         </>
       )}
     </div>
   );
 }
+
+type RowProps = { o: OrderRow; showPrice: boolean; showAssignees: boolean };
+
+// memo: typing in the search re-renders only the rows that come or go
+const OrderCard = memo(function OrderCard({ o, showPrice, showAssignees }: RowProps) {
+  return (
+    <li className="[contain-intrinsic-size:auto_9.5rem] [content-visibility:auto]">
+      <Link
+        href={`/dashboard/orders/${o.id}`}
+        className="nr-interactive block rounded-xl border border-border bg-panel/60 p-4 active:bg-overlay/[0.03]"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate font-medium">{orderTitle(o)}</p>
+            <p className="mt-0.5 truncate text-[12px] text-text-secondary">{subline(o)}</p>
+          </div>
+          {showPrice && (
+            <span className="shrink-0 text-[13px] font-medium tnum">
+              {grandTotal(o)}
+            </span>
+          )}
+        </div>
+        <div className="mt-3">
+          <StageTracker stage={o.stage} compact />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-text-tertiary">
+          <StageBadge stage={o.stage} />
+          {o.status !== "active" && <OrderStatusBadge status={o.status} />}
+          <span className="tnum">Qty {totalQuantity(o)}</span>
+          {o.expected_delivery && (
+            <span className="inline-flex items-center gap-1">
+              <CalendarDays size={12} /> {formatDay(o.expected_delivery)}
+            </span>
+          )}
+          {showAssignees && names(o) && <span>→ {names(o)}</span>}
+        </div>
+      </Link>
+    </li>
+  );
+});
+
+const OrderLine = memo(function OrderLine({ o, showPuncher, showAssignees, showPrice }: RowProps & { showPuncher: boolean }) {
+  return (
+    <TR className="group relative cursor-pointer">
+      <TD className="min-w-[180px] xl:min-w-[220px]">
+        <Link
+          href={`/dashboard/orders/${o.id}`}
+          className="font-medium text-text group-hover:text-accent after:absolute after:inset-0"
+        >
+          {orderTitle(o)}
+        </Link>
+        <span className="block text-[12px] text-text-tertiary">
+          {subline(o)}
+          {o.status !== "active" && (
+            <span className="ml-1 text-status-warning">· waiting on phone</span>
+          )}
+        </span>
+      </TD>
+      {showPuncher && (
+        <TD className="min-w-[130px] text-text-secondary">
+          {o.puncher?.label ?? "—"}
+        </TD>
+      )}
+      {showAssignees && (
+        <TD className="min-w-[130px] max-w-[200px] text-text-secondary">
+          {names(o) || "—"}
+        </TD>
+      )}
+      <TD numeric>{totalQuantity(o)}</TD>
+      <TD>
+        <StageBadge stage={o.stage} />
+      </TD>
+      {showPrice && <TD numeric className="whitespace-nowrap font-medium">{grandTotal(o)}</TD>}
+      <TD numeric className="whitespace-nowrap text-text-secondary">
+        {formatDay(o.expected_delivery)}
+        <span className="block text-[11px] text-text-tertiary">
+          sent {formatDate(o.created_at)}
+        </span>
+      </TD>
+    </TR>
+  );
+});

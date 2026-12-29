@@ -93,3 +93,25 @@ backups/
 supabase/scripts/*
 !supabase/scripts/*_verify.sql
 !supabase/scripts/*_snapshot.sql
+
+# private work files that must never reach this public repo, wherever they are
+# saved: token files, login lists, backups, dumps, fingerprints and the diary
+tokens*
+*.tokens
+*accounts*.csv
+*accounts*.txt
+*logins*.txt
+*logins*.csv
+*pins*.sql
+*pins*.txt
+*pins*.csv
+db-backups/
+inventory-backup-*
+NR-Backups/
+_private*/
+*dump*.sql
+*.restore.sql
+rowcount*
+fingerprint*.txt
+scan-terms*
+PROJECT-DIARY*

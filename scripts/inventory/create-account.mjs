@@ -10,8 +10,8 @@
 //   node scripts/inventory/create-account.mjs --reset-pin  # also (re)set the PIN of the existing inventory account
 //
 // Reads INVENTORY_USERNAME and INVENTORY_PIN from .env.local (or the env
-// file in INVENTORY_ENV_FILE). If either is missing, it generates one (a
-// random 6-digit PIN with no repeated digits and no runs like 1-2-3) and
+// file in INVENTORY_ENV_FILE). The username must be set there; if the PIN is
+// missing, it generates one (a random 6-digit PIN with no repeated digits and no runs like 1-2-3) and
 // writes it to that env file ONLY. This file contains no account values and
 // never prints them. Runs on the live project with SUPABASE_ACCESS_TOKEN +
 // SUPABASE_PROJECT_REF (Management API).
@@ -44,8 +44,8 @@ let username = env.get("INVENTORY_USERNAME").trim().toLowerCase();
 let pin = env.get("INVENTORY_PIN").trim();
 const generated = [];
 if (!username) {
-  username = "inventory1";
-  generated.push(`INVENTORY_USERNAME=${username}`);
+  console.error("Set INVENTORY_USERNAME in .env.local first (see .env.example).");
+  process.exit(1);
 }
 if (!pin) {
   pin = newPin();

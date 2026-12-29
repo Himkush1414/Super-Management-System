@@ -203,10 +203,10 @@ test("a blob: download fails loudly so the website deletes nothing", () => {
   const p = page();
   const a = new p.Anchor();
   a.href = "blob:https://site/123";
-  a.download = "nr-archive-production1.pdf";
+  a.download = "nr-archive-fakeuser.pdf";
   assert.throws(() => a.click(), /not available in the app/);
   assert.equal(a.clicked, 0);
-  assert.deepEqual(p.posted.at(-1), { type: "blob-download-blocked", name: "nr-archive-production1.pdf" });
+  assert.deepEqual(p.posted.at(-1), { type: "blob-download-blocked", name: "nr-archive-fakeuser.pdf" });
 });
 
 test("ordinary link clicks still go through", () => {

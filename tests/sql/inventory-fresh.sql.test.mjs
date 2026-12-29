@@ -1,6 +1,7 @@
 // Starting the Inventory fresh: every product archived, new ones added, and
 // the 1 January 2027 rollover, with a fake clock. Also inv_import_apply2
 // (0034). PGlite (Postgres 17, in-process), fake data only.
+import "../helpers/alias.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -324,4 +325,41 @@ test("0034 changes no existing function, table, column, trigger or policy", asyn
   const before = await makeDb(REPO, { upTo: "0033_inventory_import.sql" });
   const after = await makeDb(REPO);
   assert.deepEqual(await snap(after), await snap(before));
+});
+
+test("old months and past exports read the same after the archive (as-of.ts)", async () => {
+  const { pageAsOf, reportAsOf, activeOn, dayAfter } = await import("../../lib/inventory/as-of.ts");
+  const { buildExportModel } = await import("../../lib/inventory/export-model.ts");
+  const { db, ids } = await setup();
+  const p = await december(db, ids);
+  await db.query(`update public.inv_products set archived_at = '2026-11-17T10:00:00Z' where id = $1`, [p.old]); // the fake clock doesn't reach now()
+  await add(db, ids, "ZZ-DEC", "4"); // added in December: never in November's report
+  const today = "2026-12-29";
+  const report = (from, to) => rpc(db, ids.admin, "inv_range_report2", { p_from: from, p_to: to });
+  const archivedRows = () => asUser(db, ids.admin, (tx) => tx.query(`select id, serial_no, description, specification, rate::text, custom, opening_month::text, archived_at::text from public.inv_products where not is_active`)).then((r) => r.rows);
+  // exactly what data.ts does
+  const range = async (from, to) => {
+    const r = await report(from, to);
+    const active = activeOn(await archivedRows(), to);
+    if (!active.length) return r;
+    const list = await rpc(db, ids.admin, "inv_archive_list");
+    return reportAsOf(r, active, (await report(dayAfter(to), today)).products, new Map(list.rows.map((x) => [x[list.fields.indexOf("id")], x[list.fields.indexOf("balance")]])));
+  };
+  const ranges = [["2026-11-01", "2026-11-30"], ["2026-11-01", "2026-11-10"], ["2026-11-18", "2026-11-30"], [null, "2026-11-30"]];
+  const model = (r) => { const m = buildExportModel(r, "x", new Date(0)); return { rows: m.rows.map((x) => ({ ...x, pending: false })), received: m.totals.received, issued: m.totals.issued, value: m.totals.value, counts: m.counts.active }; };
+  const read = async () => {
+    const pg = pageAsOf(await page(db, ids.admin, "2026-11-01"), await archivedRows());
+    return { rows: pg.rows, reports: await Promise.all(ranges.map(async ([a, b]) => model(await range(a, b)))) };
+  };
+  const before = await read();
+  await archiveAll(db, 4);
+  assert.notDeepEqual((await page(db, ids.admin, "2026-11-01")).rows, before.rows, "without as-of the month would change");
+  const after = await read();
+  assert.deepEqual(after.rows, before.rows, "November, row by row");
+  assert.deepEqual(after.reports, before.reports, "every range in a finished month: rows, totals, closing value");
+  // the product archived in November stays archived there; the current month is not touched by this
+  const pg = pageAsOf(await page(db, ids.admin, "2026-11-01"), await archivedRows());
+  assert.equal(bySerial(pg)["ZZ-804"].is_active, false);
+  const cur = await page(db, ids.admin);
+  assert.equal(pageAsOf(cur, await archivedRows()), cur);
 });

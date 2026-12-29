@@ -3,6 +3,8 @@ import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { ReadError } from "@/lib/data/read";
 import { perf } from "@/lib/perf";
+import { activeOn, dayAfter, pageAsOf, reportAsOf, type ArchivedRow } from "@/lib/inventory/as-of";
+import { istToday } from "@/lib/inventory/ranges";
 import type { InvHistory, InvOverview, InvPage3, InvRangeReport } from "@/lib/inventory/types";
 
 /**
@@ -28,6 +30,8 @@ export async function getInventoryOverview(month: string | null): Promise<InvOve
  * can run before the caller's role is known.
  */
 export async function getInventoryPage(month: string | null): Promise<InvPage3> {
+  const archivedP = month ? getArchivedRows() : Promise.resolve([]);
+  archivedP.catch(() => {}); // handled below; never an unhandled rejection
   const pf = perf("inventory.page");
   const supabase = await createClient();
   // inv_page3 (0031) = inv_page2 (minimum stock, last receipt, low count, party names)
@@ -35,7 +39,25 @@ export async function getInventoryPage(month: string | null): Promise<InvPage3> 
   const { data, error } = await pf.time("rpc.inv_page3", supabase.rpc("inv_page3", { p_month: month, p_analytics: true }));
   pf.end({ ok: !error });
   if (error || !data) throw new ReadError("the inventory", error ?? "empty answer");
-  return data as InvPage3;
+  // a closed month keeps the products that were active when it ended
+  return pageAsOf(data as InvPage3, await archivedP);
+}
+
+/** Every archived product (read page by page: the API answers 1,000 rows at most). */
+async function getArchivedRows(): Promise<ArchivedRow[]> {
+  const supabase = await createClient();
+  const out: ArchivedRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("inv_products")
+      .select("id, serial_no, description, specification, rate::text, custom, opening_month, archived_at")
+      .eq("is_active", false)
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw new ReadError("the archived products", error);
+    out.push(...(data as unknown as ArchivedRow[]));
+    if (data.length < 1000) return out;
+  }
 }
 
 /** Party search's data (all months): per product and party, quantity and last challan / bill / date. */
@@ -60,8 +82,21 @@ export async function getInventoryHistory(productId: string): Promise<InvHistory
  * inv_range_report2 (0031): every row also carries its stock count
  * adjustment, so Opening + Adjustment + Received − Issued = Closing, and
  * whether it is pending in the current month.
+ *
+ * A range that ends before this month keeps the products that were active on its
+ * last day, also the ones archived since (as-of.ts).
  */
 export async function getInventoryRange(from: string | null, to: string): Promise<InvRangeReport> {
+  const today = istToday();
+  const over = to < `${today.slice(0, 7)}-01`; // the current month always follows the live state
+  const [report, archived] = await Promise.all([rangeReport(from, to), over ? getArchivedRows() : []]);
+  const active = activeOn(archived, to);
+  if (!active.length) return report;
+  const [later, list] = await Promise.all([rangeReport(dayAfter(to), today), getArchiveList()]);
+  return reportAsOf(report, active, later.products, new Map(list.products.map((p) => [p.id, p.balance])));
+}
+
+async function rangeReport(from: string | null, to: string): Promise<InvRangeReport> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("inv_range_report2", { p_from: from, p_to: to });
   if (error || !data) throw new ReadError("the inventory report", error ?? "empty answer");

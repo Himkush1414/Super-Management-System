@@ -262,7 +262,7 @@ function InventoryInner({ data, canManage, showAnalytics }: Props) {
       )}
 
       {pendingCount > 0 && (
-        <div className="mb-3 flex flex-col gap-3 rounded-xl border border-accent/35 bg-accent/[0.07] px-4 py-3 sm:flex-row sm:items-center" role="status" data-inv-pending-banner>
+        <div className="mb-3 flex flex-col gap-3 rounded-xl border border-accent/35 bg-accent/[0.07] px-4 py-3 sm:max-md:flex-row sm:max-md:items-center lg:flex-row lg:items-center" role="status" data-inv-pending-banner>
           <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
             <ClipboardList size={17} />
           </span>

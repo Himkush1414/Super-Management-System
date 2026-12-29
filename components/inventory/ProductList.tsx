@@ -468,12 +468,14 @@ const ProductRow = memo(function ProductRow({
   const panelId = `inv-panel-${r.id}`;
   const writable = panel.canManage && panel.isCurrent && r.is_active;
   const customs = customCols.map((c) => [c, customText(r, c)] as const);
+  // the state in the margin, seen while scrolling: pending, below minimum / out
+  const bar = r.pending ? "var(--accent)" : zero && r.min !== null ? "var(--status-danger)" : low ? "var(--status-warning)" : null;
   return (
     <li
+      style={bar ? { ["--bar" as string]: bar } : undefined}
       className={cn(
         "rounded-xl border border-border bg-panel/60 md:rounded-none md:border-0 md:border-b md:bg-transparent md:last:border-b-0",
-        // the state in the margin, seen while scrolling: pending, below minimum / out, archived
-        r.pending ? "shadow-[inset_3px_0_0_var(--accent)]" : zero && r.min !== null ? "shadow-[inset_3px_0_0_var(--status-danger)]" : low ? "shadow-[inset_3px_0_0_var(--status-warning)]" : !r.is_active && "border-dashed md:border-solid",
+        bar ? "shadow-[inset_3px_0_0_var(--bar)]" : (!r.is_active && "border-dashed md:border-solid"),
         open && "border-border-strong md:bg-overlay/[0.025]",
         // off-screen rows skip layout and paint until scrolled near
         !open && "[contain-intrinsic-size:auto_12rem] [content-visibility:auto] md:[contain-intrinsic-size:auto_3.25rem]",
@@ -491,7 +493,7 @@ const ProductRow = memo(function ProductRow({
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60",
         )}
       >
-        <span className="tnum col-span-3 row-start-1 text-[12px] font-semibold tracking-[0.02em] text-accent md:sticky md:left-0 md:col-span-1 md:row-auto md:flex md:items-center md:bg-bg md:px-3 md:py-3 md:text-[13px] md:tracking-normal md:text-text md:group-hover:bg-[color-mix(in_srgb,var(--bg)_97%,var(--overlay))]">
+        <span className={cn("tnum col-span-3 row-start-1 text-[12px] font-semibold tracking-[0.02em] text-accent md:sticky md:left-0 md:col-span-1 md:row-auto md:flex md:items-center md:bg-bg md:px-3 md:py-3 md:text-[13px] md:tracking-normal md:text-text md:group-hover:bg-[color-mix(in_srgb,var(--bg)_97%,var(--overlay))]", bar && "md:shadow-[inset_3px_0_0_var(--bar)]")}>
           <Highlight text={r.serial_no} query={query} />
         </span>
         <span className="col-span-3 row-start-2 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:row-auto md:mt-0 md:flex-nowrap md:px-3 md:py-3">
@@ -502,7 +504,7 @@ const ProductRow = memo(function ProductRow({
           {low && !zero && <Chip tone="warn">Low · min {formatQty(r.min)}</Chip>}
           {zero && r.min !== null && <Chip tone="danger">Out of stock</Chip>}
         </span>
-        <span className="col-span-4 mt-0.5 text-[13px] text-text-secondary empty:hidden md:col-span-1 md:mt-0 md:line-clamp-2 md:flex md:items-center md:px-3 md:py-3">
+        <span className="col-span-4 mt-0.5 text-[13px] text-text-secondary max-md:empty:hidden md:col-span-1 md:mt-0 md:line-clamp-2 md:flex md:items-center md:px-3 md:py-3">
           {r.specification ? <Highlight text={r.specification} query={query} /> : null}
         </span>
         {/* figures: a strip under the card on phones, four table cells from 768px */}

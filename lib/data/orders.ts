@@ -3,6 +3,8 @@ import "server-only";
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { must } from "@/lib/data/read";
+import { allRows } from "@/lib/data/all-rows";
+import { isUuid } from "@/lib/ids";
 import type { Order, OrderItem, Profile } from "@/types/database.types";
 import { displayName } from "@/lib/names";
 import { perf } from "@/lib/perf";
@@ -30,10 +32,13 @@ export async function getOrders(
 ): Promise<OrderRow[]> {
   const pf = perf("getOrders");
   const supabase = await createClient();
-  let q = supabase.from("order_feed").select("*");
-  if (range) q = q.gte("created_at", range.from).lt("created_at", range.to);
+  const page = (from: number, to: number) => {
+    let q = supabase.from("order_feed").select("*");
+    if (range) q = q.gte("created_at", range.from).lt("created_at", range.to);
+    return q.order("created_at", { ascending: false }).order("id").range(from, to);
+  };
   const [ordersRes, parties] = await Promise.all([
-    pf.time("order_feed", q.order("created_at", { ascending: false })),
+    pf.time("order_feed", allRows<Order>(page)),
     pf.time("profiles", visibleParties(supabase)),
   ]);
   const orders = must(ordersRes, "the orders");
@@ -43,6 +48,7 @@ export async function getOrders(
 
 /** `cache()`d: one read per request, however many server components ask for it. */
 export const getOrder = cache(async (id: string): Promise<OrderRow | null> => {
+  if (!isUuid(id)) return null; // a mistyped address: "not found", not "didn't load"
   const pf = perf("getOrder");
   const supabase = await createClient();
   const [orderRes, parties] = await Promise.all([

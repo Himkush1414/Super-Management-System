@@ -4,6 +4,7 @@ import { ArrowLeft, FileDown } from "lucide-react";
 import { requireSession } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { must } from "@/lib/data/read";
+import { isUuid } from "@/lib/ids";
 import { getOrder } from "@/lib/data/orders";
 import { PageHeader } from "@/components/shared/Page";
 import { Card, CardHeader, CardBody } from "@/components/ui/Card";
@@ -34,6 +35,7 @@ export default async function OrderDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  if (!isUuid(id)) notFound();
   const pf = perf("page.order");
   const supabase = await createClient();
   // Everything in one parallel round. production_settings is RLS-scoped

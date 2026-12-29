@@ -11,13 +11,17 @@ import type { NotificationRow } from "@/types/database.types";
 export function NotificationsBell({
   userId,
   initialUnread,
+  stamp,
 }: {
   userId: string;
   initialUnread: number;
+  /** new with every server render: the server's count is taken again */
+  stamp: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<NotificationRow[]>([]);
-  const [unread, setUnread] = useUnreadCount(userId, initialUnread);
+  const [items, setItems] = useState<NotificationRow[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [unread, setUnread] = useUnreadCount(userId, initialUnread, stamp);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -30,20 +34,26 @@ export function NotificationsBell({
 
   async function load() {
     const supabase = createClient();
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("notifications")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(20);
-    setItems(data ?? []);
+    // a failed read must not look like "Nothing yet."
+    setProblem(error ? "Couldn't load. Close and open to try again." : null);
+    if (!error) setItems(data ?? []);
   }
 
   async function markAllRead() {
     const supabase = createClient();
-    await supabase
+    const { error } = await supabase
       .from("notifications")
       .update({ read_at: new Date().toISOString() })
       .is("read_at", null);
+    if (error) {
+      setProblem("Couldn't save that. Please try again.");
+      return;
+    }
     setUnread(0);
     load();
   }
@@ -51,10 +61,14 @@ export function NotificationsBell({
   async function markOneRead(n: NotificationRow) {
     if (n.read_at) return;
     const now = new Date().toISOString();
-    setItems((prev) => prev.map((i) => (i.id === n.id ? { ...i, read_at: now } : i)));
+    setItems((prev) => (prev ?? []).map((i) => (i.id === n.id ? { ...i, read_at: now } : i)));
     setUnread((c) => Math.max(0, c - 1));
     const supabase = createClient();
-    await supabase.from("notifications").update({ read_at: now }).eq("id", n.id);
+    const { error } = await supabase.from("notifications").update({ read_at: now }).eq("id", n.id);
+    if (!error) return;
+    // not saved: show it unread again
+    setItems((prev) => (prev ?? []).map((i) => (i.id === n.id ? { ...i, read_at: null } : i)));
+    setUnread((c) => c + 1);
   }
 
   return (
@@ -87,9 +101,14 @@ export function NotificationsBell({
             </button>
           </div>
           <div className="max-h-96 overflow-y-auto">
-            {items.length === 0 ? (
+            {problem && (
+              <p role="alert" className="border-b border-border px-4 py-2.5 text-[12.5px] text-status-danger">
+                {problem}
+              </p>
+            )}
+            {!items?.length ? (
               <p className="px-4 py-8 text-center text-[13px] text-text-tertiary">
-                Nothing yet.
+                {items ? "Nothing yet." : problem ? "" : "Loading…"}
               </p>
             ) : (
               items.map((n) => {

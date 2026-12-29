@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Download, RotateCcw, Trash2 } from "lucide-react";
 import { resetAccount, type Result } from "@/lib/actions/admin";
+import { answered } from "@/lib/client-action";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input, Label } from "@/components/ui/Field";
@@ -66,7 +67,7 @@ export function ResetAccount({
     if (exported) fd.set("exported", "on");
     setPhase("deleting");
     startTransition(async () => {
-      const r = await resetAccount(null, fd);
+      const r: Result = await answered(() => resetAccount(null, fd));
       setState(r);
       setPhase("idle");
       if (r.ok) setOpen(false);

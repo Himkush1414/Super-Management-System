@@ -1,6 +1,7 @@
 import { requireSession } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { Shell } from "@/components/dashboard/Shell";
+import { renderStamp } from "@/lib/render-stamp";
 
 export default async function DashboardLayout({
   children,
@@ -25,6 +26,7 @@ export default async function DashboardLayout({
       caption={ctx.profile.real_name ? ctx.profile.full_name : undefined}
       userId={ctx.userId}
       initialUnread={count ?? 0}
+      stamp={renderStamp()}
     >
       {children}
     </Shell>

@@ -432,7 +432,7 @@ More in [`scripts/inventory/README.md`](../../scripts/inventory/README.md).
 | `tests/inventory-exports.test.mjs` | the export rows and the Excel / Word files: the identity, the Adjustment column only when needed, Pending, text never a formula |
 
 ```sh
-npm test        # all of the above: 132 tests, about 30 s; CI runs it on every pull request
+npm test        # all of the above: 142 tests, about 30 s; CI runs it on every pull request
 ```
 
 ### Large files, measured

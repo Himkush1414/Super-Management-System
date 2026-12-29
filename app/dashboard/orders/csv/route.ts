@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth/session";
+import { istDay } from "@/lib/periods";
 import { getOrders, type OrderRow } from "@/lib/data/orders";
 import type { OrderItem } from "@/types/database.types";
 import { MAX_STAGE, stageName, ORDER_STATUS_LABEL } from "@/lib/orders";
@@ -78,7 +79,7 @@ export async function GET() {
   ];
   // BOM so Excel opens the non-ASCII text as UTF-8.
   const csv = "﻿" + lines.join("\r\n") + "\r\n";
-  const filename = `nr-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  const filename = `nr-orders-${istDay(new Date())}.csv`;
 
   return new NextResponse(csv, {
     headers: {

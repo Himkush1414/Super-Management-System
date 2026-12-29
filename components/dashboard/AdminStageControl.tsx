@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { ArrowRight } from "lucide-react";
 import { setStage } from "@/lib/actions/orders";
+import { answered } from "@/lib/client-action";
 import { MAX_STAGE, STAGES, stageName } from "@/lib/orders";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Field";
@@ -28,7 +29,7 @@ export function AdminStageControl({ orderId, stage }: { orderId: string; stage: 
     if (to === null) return;
     // No router.refresh(): the action's response carries the re-rendered page.
     start(async () => {
-      setState(await setStage(orderId, stage, to));
+      setState(await answered(() => setStage(orderId, stage, to)));
       setOther("");
     });
   }

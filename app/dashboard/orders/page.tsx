@@ -147,7 +147,7 @@ function ProductionView({ orders, userId }: { orders: OrderRow[]; userId: string
             <Link
               key={o.id}
               href={`/dashboard/orders/${o.id}`}
-              className="nr-interactive nr-lift block rounded-xl border border-border bg-panel/60 p-4"
+              className="nr-interactive nr-lift block rounded-xl border border-border bg-panel/60 p-4 max-md:[contain-intrinsic-size:auto_9.5rem] max-md:[content-visibility:auto]"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">

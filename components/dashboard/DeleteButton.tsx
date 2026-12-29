@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Trash2 } from "lucide-react";
 import { deleteOrder, deleteStageEvent, type Result } from "@/lib/actions/admin";
+import { answered } from "@/lib/client-action";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { FormAlert } from "@/components/shared/FormAlert";
@@ -38,8 +39,7 @@ export function DeleteButton({
 
   function confirm() {
     start(async () => {
-      const r =
-        kind === "order" ? await deleteOrder(id, { redirectTo }) : await deleteStageEvent(id);
+      const r: Result = await answered(() => (kind === "order" ? deleteOrder(id, { redirectTo }) : deleteStageEvent(id)));
       setState(r);
       if (r.ok) setOpen(false);
     });

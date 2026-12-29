@@ -8,7 +8,7 @@ import { matchParty, partyKey, type PartyLine } from "@/lib/inventory/party";
 import type { InvColumn } from "@/lib/inventory/types";
 import { cn, formatDay } from "@/lib/utils";
 import { Expand, Highlight } from "./bits";
-import { customText, rowLow, type Row } from "./model";
+import { FIRST_ROWS, MORE_ROWS, customText, rowLow, type Row } from "./model";
 import { PartyInput } from "./PartyInput";
 import { CountList, type CountedEvent } from "./CountList";
 import { ProductPanel, type EntryStart, type PanelProps } from "./ProductPanel";
@@ -36,8 +36,6 @@ type Props = {
 } & PanelShared;
 
 /** Rows rendered at first, and added each time the list end comes near. */
-export const FIRST_ROWS = 40;
-const MORE_ROWS = 60;
 
 // md+ grid: Serial | Description | Specification | Rate | Opening | Receiving | Issue | Balance | custom… | chevron
 const FIXED = ["minmax(5.5rem,0.7fr)", "minmax(10rem,2fr)", "minmax(7.5rem,1.3fr)", "6rem", "6.5rem", "6.5rem", "6.5rem", "7rem"];

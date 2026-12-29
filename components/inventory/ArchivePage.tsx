@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { startTransition, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Archive, ArchiveRestore, Search, Trash2, X, History, PackageSearch } from "lucide-react";
@@ -10,6 +10,7 @@ import { formatQty, parseQty } from "@/lib/inventory/numbers";
 import { deleteArchivedProduct, restoreProducts } from "@/lib/inventory/actions";
 import type { InvArchivedProduct } from "@/lib/inventory/data";
 import { cn, formatDateTime } from "@/lib/utils";
+import { FIRST_ROWS, MORE_ROWS } from "./model";
 import { Field, FieldLabel, Highlight } from "./bits";
 import { Sheet } from "./Sheet";
 import { ToastProvider, useToast } from "./Toast";
@@ -43,6 +44,22 @@ function ArchiveInner({ products, deleted, canManage }: Props) {
   const pool = useMemo(() => products.filter((p) => !gone.has(p.id)), [products, gone]);
   const index = useMemo(() => buildIndex(pool, (p) => [p.serial_no, p.description, p.specification]), [pool]);
   const shown = useMemo(() => (deferred.trim() ? search(index, deferred).map((i) => pool[i]) : pool), [index, deferred, pool]);
+  // a long archive arrives as the end of the list comes near, like the stock list
+  const [limit, setLimit] = useState(FIRST_ROWS);
+  const [lastQuery, setLastQuery] = useState(deferred);
+  if (lastQuery !== deferred) {
+    setLastQuery(deferred);
+    setLimit(FIRST_ROWS);
+  }
+  const visible = shown.length > limit ? shown.slice(0, limit) : shown;
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || shown.length <= limit) return;
+    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && startTransition(() => setLimit((l) => l + MORE_ROWS)), { rootMargin: "1200px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [shown.length, limit]);
   const pickedShown = shown.filter((p) => picked.has(p.id));
   // 1280 px and up: one column template for the headings and every row (the last column is fixed, so they line up)
   const cols = `1rem minmax(5.5rem,0.7fr) minmax(0,2fr) 9.5rem 6rem ${canManage ? "19.5rem" : "7rem"}`;
@@ -157,7 +174,7 @@ function ArchiveInner({ products, deleted, canManage }: Props) {
           <span />
         </div>
         <ul role="list" aria-label="Archived products" className="mt-4 xl:mt-0 xl:rounded-t-none space-y-2.5 xl:space-y-0 xl:divide-y xl:divide-border xl:rounded-xl xl:border xl:border-border" data-inv-archive-list>
-          {shown.map((p) => {
+          {visible.map((p) => {
             const bal = parseQty(p.balance) ?? BigInt(0);
             return (
               <li
@@ -227,6 +244,7 @@ function ArchiveInner({ products, deleted, canManage }: Props) {
             );
           })}
         </ul>
+        <div ref={sentinel} aria-hidden className="h-px" />
         </>
       )}
 

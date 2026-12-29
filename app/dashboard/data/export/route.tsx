@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { renderToBuffer } from "@react-pdf/renderer";
 import { requireSession } from "@/lib/auth/session";
+import { istDay } from "@/lib/periods";
 import { createClient } from "@/lib/supabase/server";
 import { AccountArchive, type AccountExport } from "@/lib/pdf/AccountArchive";
 
@@ -31,7 +32,7 @@ export async function GET(req: NextRequest) {
 
   const archive = data as AccountExport;
   const buffer = await renderToBuffer(<AccountArchive data={archive} generatedAt={new Date()} />);
-  const filename = `nr-archive-${archive.account.username}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const filename = `nr-archive-${archive.account.username}-${istDay(new Date())}.pdf`;
 
   return new NextResponse(buffer as unknown as BodyInit, {
     headers: {

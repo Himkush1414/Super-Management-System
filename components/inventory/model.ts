@@ -20,6 +20,10 @@ export interface Row extends InvProductRow {
   pending: boolean;
 }
 
+/** Rows put on screen first, and how many more each time the end of the list comes near. */
+export const FIRST_ROWS = 40;
+export const MORE_ROWS = 60;
+
 const Z = BigInt(0);
 
 /** Low: a minimum is set and the balance is below it (live: follows saves). Never while the balance is pending. */

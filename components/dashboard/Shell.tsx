@@ -2,13 +2,15 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { Menu, LogOut, ChevronRight } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { NotificationsBell } from "./NotificationsBell";
 import { ThemeToggle } from "./ThemeToggle";
 import { logoutAction } from "@/lib/auth/actions";
 import type { Role } from "@/lib/permissions";
+import { useFreshness } from "@/lib/realtime";
+import { endAccountSession } from "@/lib/account-session";
 
 const CRUMB_LABELS: Record<string, string> = {
   orders: "Orders",
@@ -58,6 +60,7 @@ export function Shell({
   caption,
   userId,
   initialUnread,
+  stamp,
   children,
 }: {
   role: Role;
@@ -65,18 +68,17 @@ export function Shell({
   caption?: string;
   userId: string;
   initialUnread: number;
+  /** new with every server render of the layout */
+  stamp: string;
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const router = useRouter();
+  // data read again after a while away, on resume and after a lost connection
+  useFreshness();
 
-  // The Android app, back from the background, asks for fresh data: the page
-  // re-reads it without a tab reload, so scroll and open menus stay.
-  useEffect(() => {
-    const refresh = () => router.refresh();
-    window.addEventListener("nr-app-resume", refresh);
-    return () => window.removeEventListener("nr-app-resume", refresh);
-  }, [router]);
+  // Signing out is a soft navigation: the tab's memory outlives it. Whatever
+  // this account read must not be there for the next one.
+  useEffect(() => () => endAccountSession(), []);
 
   return (
     <div className="flex min-h-screen bg-bg">
@@ -100,7 +102,7 @@ export function Shell({
           <Breadcrumbs />
           <div className="ml-auto flex items-center gap-1.5">
             <ThemeToggle />
-            <NotificationsBell userId={userId} initialUnread={initialUnread} />
+            <NotificationsBell userId={userId} initialUnread={initialUnread} stamp={stamp} />
             <form action={logoutAction}>
               <button
                 type="submit"
